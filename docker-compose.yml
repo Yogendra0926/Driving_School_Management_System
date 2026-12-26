@@ -1,0 +1,44 @@
+name: drivora
+services:
+  mysql:
+    image: mysql:8.0.43
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: drivora_demo
+      MYSQL_USER: drivora
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Run setup first}
+    volumes:
+      - database:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u drivora drivora_demo -e 'SELECT 1'"]
+      interval: 5s
+      timeout: 4s
+      retries: 35
+  api:
+    build: ./backend
+    env_file:
+      - .env
+      - path: .local/brevo.env
+        required: false
+    environment:
+      DATABASE_URL: mysql+pymysql://drivora:${MYSQL_PASSWORD}@mysql:3306/drivora_demo
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 4s
+      retries: 35
+  frontend:
+    build: ./frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5173:3000"
+volumes:
+  database:
+
