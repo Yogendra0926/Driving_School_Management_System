@@ -1,8 +1,0 @@
-{
-  "source_file": "brief.txt",
-  "source_type": "txt",
-  "source_hash": "11ed193aa3b81af8c05aae69bf06983fa3ba976b80761baa13449a5096219494",
-  "chunk_count": 14,
-  "has_vectors": true,
-  "embed_model": "gemini-embedding-001"
-}
