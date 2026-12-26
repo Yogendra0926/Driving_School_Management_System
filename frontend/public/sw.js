@@ -1,0 +1,2 @@
+self.addEventListener('install',e=>e.waitUntil(caches.open('drivora-1').then(c=>c.addAll(['/','/mark.svg','/drive.svg']))))
+self.addEventListener('fetch',e=>{let u=new URL(e.request.url);if(u.origin===location.origin&&!u.pathname.startsWith('/api')&&(u.pathname.startsWith('/assets/')||['/','/drive.svg','/mark.svg'].includes(u.pathname)))e.respondWith(fetch(e.request).then(r=>{if(r.ok)caches.open('drivora-1').then(c=>c.put(e.request,r.clone()));return r}).catch(()=>caches.match(e.request)))})
