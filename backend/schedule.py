@@ -14,6 +14,7 @@ def distance(a, b):
         return 0
 
 
+from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -81,29 +82,83 @@ class Planner:
         self.cfg = lock(c)
         self.staff = rows(c, users, users.c.role == "Instructor", users.c.active)
         self.cars = rows(c, fleet, fleet.c.status == "Available")
-        self.busy = rows(c, slots, slots.c.status.in_(live + ["Completed", "No Show"]))
-        self.off = rows(c, leave)
+        cutoff = now() - timedelta(days=30)
+        self.busy = rows(
+            c,
+            slots,
+            slots.c.status.in_(live + ["Completed", "No Show"]),
+            sa.or_(slots.c.status.in_(live), slots.c.end >= cutoff),
+        )
+        self.off = rows(c, leave, leave.c.end >= cutoff)
+        self._course_cache = {}
+        self._lic_cache = {}
+        self._busy_by = {"teacher": defaultdict(list), "vehicle": defaultdict(list), "student": defaultdict(list)}
+        for b in self.busy:
+            if b.get("teacher"):
+                self._busy_by["teacher"][b["teacher"]].append(b)
+            if b.get("vehicle"):
+                self._busy_by["vehicle"][b["vehicle"]].append(b)
+            if b.get("student"):
+                self._busy_by["student"][b["student"]].append(b)
+        self._off_by = {"teacher": defaultdict(list), "vehicle": defaultdict(list)}
+        for o in self.off:
+            if o.get("teacher"):
+                self._off_by["teacher"][o["teacher"]].append(o)
+            if o.get("vehicle"):
+                self._off_by["vehicle"][o["vehicle"]].append(o)
+
+    def _get_course(self, q):
+        s = q["student"]
+        if q["kind"] == "Trial":
+            cid = q["course"]
+            key = ("c", cid)
+            if key not in self._course_cache:
+                self._course_cache[key] = get(self.c, courses, cid)
+            return self._course_cache[key]
+        key = ("s", s)
+        if key not in self._course_cache:
+            self._course_cache[key] = course(self.c, s)
+        return self._course_cache[key]
+
+    def _get_lic(self, s):
+        if s not in self._lic_cache:
+            self._lic_cache[s] = one(self.c, lic, lic.c.student == s)
+        return self._lic_cache[s]
+
+    def _add_busy_local(self, b):
+        self.busy.append(b)
+        if b.get("teacher"):
+            self._busy_by["teacher"][b["teacher"]].append(b)
+        if b.get("vehicle"):
+            self._busy_by["vehicle"][b["vehicle"]].append(b)
+        if b.get("student"):
+            self._busy_by["student"][b["student"]].append(b)
+
+    def _remove_busy_local(self, bid):
+        self.busy = [b for b in self.busy if b["id"] != bid]
+        for group in self._busy_by.values():
+            for k in list(group.keys()):
+                group[k] = [b for b in group[k] if b["id"] != bid]
 
     def choices(self, q, start, skip=0):
-        c = self.c
         s = q["student"]
-        p = course(c, s) if q["kind"] != "Trial" else get(c, courses, q["course"])
+        p = self._get_course(q)
         kind = q["kind"]
         end = start + timedelta(
             minutes={"Theory": 60, "Simulator": 30, "RTO": 60, "Trial": 30}.get(kind, p["minutes"])
         )
         past = [
             b
-            for b in self.busy
-            if b["student"] == s and b["kind"] == "Practical" and b["start"] < start
+            for b in self._busy_by["student"].get(s, [])
+            if b["kind"] == "Practical" and b["start"] < start
         ]
         prev = max(past, key=lambda b: b["start"], default={})
 
         def blocked(k, i):
             if not i:
                 return False
-            for b in self.busy:
-                if b["id"] == skip or b[k] != i:
+            for b in self._busy_by[k].get(i, []):
+                if b["id"] == skip:
                     continue
                 km = distance(q.get("pickup"), b["details"].get("pickup"))
                 buf = timedelta(
@@ -111,9 +166,12 @@ class Planner:
                 )
                 if overlaps(start - buf, end + buf, b["start"], b["end"]):
                     return True
-            return any(
-                b.get(k) == i and overlaps(start, end, b["start"], b["end"]) for b in self.off
-            )
+            if k in self._off_by:
+                return any(
+                    overlaps(start, end, b["start"], b["end"])
+                    for b in self._off_by[k].get(i, [])
+                )
+            return False
 
         if (
             start < now()
@@ -124,7 +182,7 @@ class Planner:
         if blocked("student", s):
             return [], "Learner already booked"
         if kind == "RTO":
-            l = one(c, lic, lic.c.student == s)
+            l = self._get_lic(s)
             if (
                 not l
                 or not l["issued"]
@@ -171,12 +229,13 @@ class Planner:
             return [], "Vehicle or simulator busy, incompatible or unavailable"
 
         def cost(t, v):
-            earlier = [b for b in self.busy if b["teacher"] == t and b["end"] <= start]
+            t_busy = self._busy_by["teacher"].get(t, [])
+            earlier = [b for b in t_busy if b["end"] <= start]
             last = max(earlier, key=lambda b: b["end"], default={"details": {}})
             travel = distance(last["details"].get("pickup"), q.get("pickup"))
             return (
                 round(travel)
-                + sum(b["teacher"] == t and b["start"].date() == start.date() for b in self.busy)
+                + sum(b["start"].date() == start.date() for b in t_busy)
                 + 10 * (t != q.get("teacher"))
                 + 3 * (prev.get("teacher") != t)
                 + (20 if kind == "RTO" else 2) * (prev.get("vehicle") != v)
@@ -238,7 +297,7 @@ class Planner:
             if old["teacher"] != t:
                 notify(c, old["teacher"], f"Booking #{move} moved to another instructor")
             change(c, slots, move, **data)
-            self.busy = [b for b in self.busy if b["id"] != move]
+            self._remove_busy_local(move)
             i = move
         else:
             i = add(c, slots, **data)
@@ -249,7 +308,7 @@ class Planner:
                 c.execute(
                     lic.update().where(lic.c.student == s).values(status="Driving Test Scheduled")
                 )
-        self.busy.append(dict(id=i, **data))
+        self._add_busy_local(dict(id=i, **data))
         for u in [s, t]:
             notify(c, u, f"{k} · {start:%d %b %H:%M} IST · booking #{i}")
         return i

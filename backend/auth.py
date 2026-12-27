@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Literal
 
 import jwt
+import sqlalchemy as sa
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -52,20 +53,55 @@ def public(u):
     return {k: v for k, v in u.items() if k != "password"}
 
 
-def identity(c, token):
+_AUTH_CACHE: dict[tuple[int, int], tuple[float, dict]] = {}
+_AUTH_CACHE_TTL = 5.0
+
+
+def invalidate_auth_cache(user_id: int | None = None, session_id: int | None = None):
+    if user_id is None and session_id is None:
+        _AUTH_CACHE.clear()
+        return
+    for k in list(_AUTH_CACHE.keys()):
+        if (session_id is not None and k[0] == session_id) or (
+            user_id is not None and k[1] == user_id
+        ):
+            _AUTH_CACHE.pop(k, None)
+
+
+def identity(c, token, use_cache: bool = True):
     try:
         payload = jwt.decode(token, secret, algorithms=["HS256"])
-        session = get(c, sessions, payload["sid"])
-        check(session["expires"] > now() and session["user"] == int(payload["sub"]))
-        u = get(c, users, session["user"])
-        check(u["active"])
-        return u
-    except (jwt.InvalidTokenError, HTTPException, KeyError):
+        sid = int(payload["sid"])
+        sub = int(payload["sub"])
+    except (jwt.InvalidTokenError, KeyError, TypeError, ValueError):
         raise HTTPException(401, "Sign in again")
 
+    cache_key = (sid, sub)
+    if use_cache:
+        cached = _AUTH_CACHE.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < _AUTH_CACHE_TTL:
+            return cached[1]
 
-def current(c, r):
-    return identity(c, r.cookies.get("access", ""))
+    row = (
+        c.execute(
+            sa.select(users, sessions.c.expires.label("_sess_expires"))
+            .select_from(sessions.join(users, users.c.id == sessions.c.user))
+            .where(sessions.c.id == sid, sessions.c.user == sub)
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    if not row or row["_sess_expires"] <= now() or not row["active"]:
+        _AUTH_CACHE.pop(cache_key, None)
+        raise HTTPException(401, "Sign in again")
+    u = {k: v for k, v in row.items() if k != "_sess_expires"}
+    _AUTH_CACHE[cache_key] = (time.monotonic(), u)
+    return u
+
+
+def current(c, r, use_cache: bool = True):
+    return identity(c, r.cookies.get("access", ""), use_cache=use_cache)
 
 
 def issue(c, u, response):
@@ -260,20 +296,22 @@ def auth_verify_email(r: Request, response: Response, p: VerifiedRegistration):
 def login(r: Request, response: Response, p: Auth):
     client_host = r.client.host if r.client else "unknown"
     limit(client_host + ":" + r.url.path)
+    email = p.email.strip().lower()
+    with engine.connect() as c:
+        u = one(c, users, users.c.email == email)
+    try:
+        hasher.verify(u["password"] if u else dummy, p.password)
+    except VerificationError:
+        raise HTTPException(401, "Invalid credentials")
+    check(u and u["active"], "Account disabled")
+    # Legacy accounts have is_email_verified=None and remain able to sign in.
+    # Only explicitly unverified accounts (is_email_verified=False) are blocked.
+    check(
+        u.get("is_email_verified") is not False,
+        "Please verify your email address before signing in.",
+        403,
+    )
     with engine.begin() as c:
-        u = one(c, users, users.c.email == p.email.strip().lower())
-        try:
-            hasher.verify(u["password"] if u else dummy, p.password)
-        except VerificationError:
-            raise HTTPException(401, "Invalid credentials")
-        check(u and u["active"], "Account disabled")
-        # Legacy accounts have is_email_verified=None and remain able to sign in.
-        # Only explicitly unverified accounts (is_email_verified=False) are blocked.
-        check(
-            u.get("is_email_verified") is not False,
-            "Please verify your email address before signing in.",
-            403,
-        )
         log(c, u["id"], "login")
         return issue(c, u, response)
 
@@ -281,12 +319,14 @@ def login(r: Request, response: Response, p: Auth):
 @router.post("/refresh")
 @router.post("/logout")
 def refresh(r: Request, response: Response):
+    refresh_token = r.cookies.get("refresh", "")
+    is_logout = r.url.path.endswith("logout")
     with engine.begin() as c:
-        lock(c)
-        s = one(c, sessions, sessions.c.token == digest(r.cookies.get("refresh", "")))
+        s = one(c, sessions, sessions.c.token == digest(refresh_token)) if refresh_token else None
         if s:
             c.execute(sessions.delete().where(sessions.c.id == s["id"]))
-        if r.url.path.endswith("logout"):
+            invalidate_auth_cache(user_id=s["user"], session_id=s["id"])
+        if is_logout:
             for k in ("access", "refresh"):
                 response.delete_cookie(k, path="/api")
             return {}

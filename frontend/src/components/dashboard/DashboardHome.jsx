@@ -81,8 +81,18 @@ export function DashboardHome({
   const parent = role === "Parent";
   const todayStr = today();
 
-  const who = (id) => byId(people, id)?.name || "—";
-  const car = (id) => byId(vehicles, id)?.name || "—";
+  const peopleMap = useMemo(() => {
+    const m = new Map();
+    for (const p of people) m.set(p.id, p);
+    return m;
+  }, [people]);
+  const vehicleMap = useMemo(() => {
+    const m = new Map();
+    for (const v of vehicles) m.set(v.id, v);
+    return m;
+  }, [vehicles]);
+  const who = (id) => peopleMap.get(id)?.name || "—";
+  const car = (id) => vehicleMap.get(id)?.name || "—";
 
   const todayLessons = useMemo(
     () =>

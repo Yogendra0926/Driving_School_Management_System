@@ -1,14 +1,17 @@
 import csv
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
 
+import sqlalchemy as sa
 from fastapi.responses import Response
 from reportlab.pdfgen.canvas import Canvas
 
 from db import (
     check,
+    engine,
     enrol,
     fleet,
     get,
@@ -58,39 +61,124 @@ def metrics(c, start, end):
     def period(t, col):
         return rows(c, t, col >= start, col < end)
 
-    charges = period(money, money.c.created)
-    allmoney = rows(c, money)
+    today = now().date()
+    today_dt = datetime.combine(today, datetime.min.time())
+    tomorrow_dt = today_dt + timedelta(days=1)
+    month_start_date = today.replace(day=1)
+    current_dt = now()
+
+    def _run_q(fn):
+        def _w():
+            with engine.connect() as conn:
+                return fn(conn)
+
+        return _w
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        futs = {
+            "allmoney": pool.submit(_run_q(lambda conn: rows(conn, money))),
+            "enqs": pool.submit(_run_q(lambda conn: rows(conn, leads, leads.c.created >= start, leads.c.created < end))),
+            "admissions": pool.submit(_run_q(lambda conn: rows(conn, enrol, enrol.c.created >= start, enrol.c.created < end))),
+            "bookings": pool.submit(_run_q(lambda conn: rows(conn, slots, slots.c.start >= start, slots.c.start < end))),
+            "tests": pool.submit(_run_q(lambda conn: rows(conn, tests))),
+            "rto_slots": pool.submit(_run_q(lambda conn: rows(conn, slots, slots.c.kind == "RTO"))),
+            "cfg": pool.submit(_run_q(lambda conn: get(conn, settings, 1)["data"])),
+            "vehicles": pool.submit(_run_q(lambda conn: rows(conn, fleet))),
+            "teachers": pool.submit(_run_q(lambda conn: rows(conn, users, users.c.role == "Instructor"))),
+            "all_outages": pool.submit(_run_q(lambda conn: rows(conn, leave))),
+            "current": pool.submit(_run_q(lambda conn: rows(conn, slots, slots.c.start >= today_dt, slots.c.start < tomorrow_dt))),
+            "active_enrols": pool.submit(_run_q(lambda conn: rows(conn, enrol, enrol.c.active))),
+            "pending_enq_count": pool.submit(
+                _run_q(
+                    lambda conn: conn.scalar(
+                        sa.select(sa.func.count())
+                        .select_from(leads)
+                        .where(leads.c.status.not_in(["Converted", "Lost"]))
+                    )
+                    or 0
+                )
+            ),
+            "upcoming_tests_count": pool.submit(
+                _run_q(
+                    lambda conn: conn.scalar(
+                        sa.select(sa.func.count())
+                        .select_from(slots)
+                        .where(
+                            slots.c.kind == "RTO",
+                            slots.c.start >= current_dt,
+                            slots.c.status.in_(["Scheduled", "Confirmed"]),
+                        )
+                    )
+                    or 0
+                )
+            ),
+            "required_rows": pool.submit(
+                _run_q(
+                    lambda conn: conn.execute(
+                        sa.select(ledger.c.student, sa.func.sum(ledger.c.available))
+                        .where(ledger.c.kind == "Practical", ledger.c.reason == "Admission")
+                        .group_by(ledger.c.student)
+                    ).all()
+                )
+            ),
+            "earned_rows": pool.submit(
+                _run_q(
+                    lambda conn: conn.execute(
+                        sa.select(slots.c.student, sa.func.count())
+                        .where(slots.c.kind == "Practical", slots.c.status == "Completed")
+                        .group_by(slots.c.student)
+                    ).all()
+                )
+            ),
+        }
+        res = {k: f.result() for k, f in futs.items()}
+
+    allmoney = res["allmoney"]
+    charges = [x for x in allmoney if start <= x["created"] < end]
     unpaid = defaultdict(Decimal)
     packages = {}
+    chargesToday = []
+    month_revenue = Decimal(0)
     for x in allmoney:
         if x["student"]:
             unpaid[x["student"]] += due([x])
         if x["kind"] == "Course":
             packages[x["student"]] = x["note"]
+        if x["created"] >= today_dt and x["kind"] == "Payment":
+            chargesToday.append(x)
+        if x["created"].date() >= month_start_date and x["kind"] in (
+            "Course",
+            "Extra",
+            "Assistance",
+            "Discount",
+            "Refund",
+        ):
+            month_revenue += x["amount"] * (-1 if x["kind"] in ("Discount", "Refund") else 1)
 
     def total(*k):
         return sum((x["amount"] for x in charges if x["kind"] in k), Decimal(0))
 
-    enqs = period(leads, leads.c.created)
+    enqs = res["enqs"]
     converted = sum(e["status"] == "Converted" for e in enqs)
-    admissions = period(enrol, enrol.c.created)
-    bookings = period(slots, slots.c.start)
+    admissions = res["admissions"]
+    bookings = res["bookings"]
     used = [
         b for b in bookings if b["status"] in ("Scheduled", "Confirmed", "In Progress", "Completed")
     ]
     first = {}
     results = {
-        r["booking"]: r["result"] for r in rows(c, tests) if r["result"] in ("Failed", "Passed")
+        r["booking"]: r["result"] for r in res["tests"] if r["result"] in ("Failed", "Passed")
     }
-    for b in sorted(rows(c, slots, slots.c.kind == "RTO"), key=lambda b: b["start"]):
+    for b in sorted(res["rto_slots"], key=lambda b: b["start"]):
         if b["id"] in results:
             first.setdefault(b["student"], b)
     cohort = [results[b["id"]] for b in first.values() if start <= b["start"] < end]
     passed = cohort.count("Passed")
-    cfg = get(c, settings, 1)["data"]
-    vehicles = rows(c, fleet)
-    teachers = rows(c, users, users.c.role == "Instructor")
-    outages = rows(c, leave, leave.c.start < end, leave.c.end > start)
+    cfg = res["cfg"]
+    vehicles = res["vehicles"]
+    teachers = res["teachers"]
+    all_outages = res["all_outages"]
+    outages = [r for r in all_outages if r["start"] < end and r["end"] > start]
     days = [start + timedelta(days=n) for n in range((end - start).days)]
 
     def hours(v):
@@ -113,38 +201,46 @@ def metrics(c, start, end):
     capacity = sum(hours(v["id"]) for v in vehicles)
     revenue = total("Course", "Extra", "Assistance") - total("Discount", "Refund")
     expenses = total("Fuel", "Maintenance", "Expense", "Payroll")
-    today = now().date()
-    current = rows(c, slots, slots.c.start >= today, slots.c.start < today + timedelta(days=1))
-    chargesToday = rows(c, money, money.c.created >= today, money.c.kind == "Payment")
+    current = res["current"]
+    busy_now_or_out = current + all_outages
 
     def free(k, r):
         return (
             r.get("active", True)
             and r.get("status", "Available") == "Available"
             and r.get("profile", {}).get("from", 0)
-            <= now().hour
+            <= current_dt.hour
             < r.get("profile", {}).get("to", 24)
             and not any(
                 b[k] == r["id"]
-                and b["start"] <= now() < b["end"]
+                and b["start"] <= current_dt < b["end"]
                 and b.get("status", "Scheduled") in ["Scheduled", "Confirmed", "In Progress"]
-                for b in current + rows(c, leave)
+                for b in busy_now_or_out
             )
         )
 
+    active_enrols = res["active_enrols"]
+    pending_enq_count = res["pending_enq_count"]
+    upcoming_tests_count = res["upcoming_tests_count"]
+    expiring_ll_count = c.scalar(
+        sa.select(sa.func.count())
+        .select_from(lic)
+        .where(lic.c.expiry.between(today, today + timedelta(days=cfg["expiry"])))
+    ) or 0
+
     kpi = {
-        "Active learners": len(rows(c, enrol, enrol.c.active)),
+        "Active learners": len(active_enrols),
         "Admissions": len(admissions),
         "Classes today": len(current),
         "Completed": sum(b["status"] == "Completed" for b in bookings),
-        "Pending enquiries": len(rows(c, leads, leads.c.status.not_in(["Converted", "Lost"]))),
+        "Pending enquiries": pending_enq_count,
         "Free instructors": sum(free("teacher", r) for r in teachers),
         "Free vehicles": sum(free("vehicle", r) for r in vehicles),
         "Maintenance": len(
             {
                 r["vehicle"]
-                for r in rows(c, leave)
-                if r["vehicle"] and r["start"] <= now() < r["end"]
+                for r in all_outages
+                if r["vehicle"] and r["start"] <= current_dt < r["end"]
             }
         ),
         "Today INR": sum(x["amount"] for x in chargesToday),
@@ -154,18 +250,8 @@ def metrics(c, start, end):
         "Profit INR": revenue - expenses,
         "Outstanding INR": sum(max(x, 0) for x in unpaid.values()),
         "Unpaid learners": sum(x > 0 for x in unpaid.values()),
-        "Upcoming tests": len(
-            rows(
-                c,
-                slots,
-                slots.c.kind == "RTO",
-                slots.c.start >= now(),
-                slots.c.status.in_(["Scheduled", "Confirmed"]),
-            )
-        ),
-        "Expiring LL": len(
-            rows(c, lic, lic.c.expiry.between(today, today + timedelta(days=cfg["expiry"])))
-        ),
+        "Upcoming tests": upcoming_tests_count,
+        "Expiring LL": expiring_ll_count,
         "First pass %": pct(passed, len(cohort)),
         "Conversion %": pct(converted, len(enqs)),
         "Utilization %": pct(sum(duration(v["id"]) for v in vehicles), capacity),
@@ -174,24 +260,15 @@ def metrics(c, start, end):
             total("Payment") - total("Refund"), revenue + total("Government", "Tax")
         ),
     }
-    complete = {e["student"] for e in rows(c, enrol, enrol.c.active)}
+    complete = {e["student"] for e in active_enrols}
     earned = defaultdict(int)
     required = defaultdict(int)
-    for item in rows(c, ledger, ledger.c.kind == "Practical"):
-        if item["reason"] == "Admission":
-            required[item["student"]] += item["available"]
-    for item in rows(c, slots, slots.c.kind == "Practical", slots.c.status == "Completed"):
-        earned[item["student"]] += 1
+    for sid, amt in res["required_rows"]:
+        required[sid] = int(amt or 0)
+    for sid, cnt in res["earned_rows"]:
+        earned[sid] = int(cnt or 0)
     kpi["Completion %"] = pct(sum(earned[i] >= required[i] > 0 for i in complete), len(complete))
-    kpi["Month revenue INR"] = sum(
-        (
-            x["amount"] * (-1 if x["kind"] in ["Discount", "Refund"] else 1)
-            for x in allmoney
-            if x["created"].date() >= today.replace(day=1)
-            and x["kind"] in ("Course", "Extra", "Assistance", "Discount", "Refund")
-        ),
-        Decimal(0),
-    )
+    kpi["Month revenue INR"] = month_revenue
     charts = {}
 
     def point(chart, key, value):

@@ -1,11 +1,12 @@
 "use client";
 
+import { memo } from "react";
 import Link from "next/link";
 import { LogOut } from "lucide-react";
 import { SECTION_ICONS, getSectionHref } from "@/config/navigation";
 import { Brand } from "@/components/ui/Brand";
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   nav = [],
   activeSection = "Dashboard",
   role = "",
@@ -64,4 +65,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

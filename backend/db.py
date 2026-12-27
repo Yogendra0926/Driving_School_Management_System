@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -21,15 +22,36 @@ if (
     or (demo and len(env("DEMO_PASSWORD", "")) < 10)
 ):
     raise RuntimeError("Check DATABASE_URL, JWT_SECRET_KEY and DEMO_PASSWORD")
+
 engine = sa.create_engine(
     url,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-    pool_recycle=1800,
+    pool_pre_ping=False,
+    pool_size=15,
+    max_overflow=25,
+    pool_timeout=15,
+    pool_recycle=900,
     isolation_level="READ COMMITTED",
     hide_parameters=True,
+    connect_args={"connect_timeout": 10, "read_timeout": 30, "write_timeout": 30},
 )
+
+
+@sa.event.listens_for(engine, "checkin")
+def _on_checkin(dbapi_conn, connection_record):
+    connection_record.info["last_used"] = time.monotonic()
+
+
+@sa.event.listens_for(engine, "checkout")
+def _on_checkout(dbapi_conn, connection_record, connection_proxy):
+    last = connection_record.info.get("last_used")
+    # Only ping connections idle for >60s to avoid ~95ms TiDB round-trip on every request
+    if last is not None and (time.monotonic() - last) > 60:
+        try:
+            cursor = dbapi_conn.cursor()
+            cursor.execute("SELECT 1")
+            cursor.close()
+        except Exception:
+            raise sa.exc.DisconnectionError()
 meta = sa.MetaData()
 S = sa.String(180)
 D = sa.DateTime
@@ -316,6 +338,20 @@ def log(c, actor, event, target="", **details):
 
 def notify(c, user, message, key=None):
     key = key or os.urandom(16).hex()
+    if c.dialect.name == "mysql":
+        res = c.execute(
+            notices.insert()
+            .prefix_with("IGNORE")
+            .values(
+                user=user,
+                message=message,
+                dedup=key,
+                created=now(),
+                seen=False,
+                delivery="Local inbox",
+            )
+        )
+        return res.rowcount or 0
     if one(c, notices, notices.c.dedup == key):
         return 0
     add(

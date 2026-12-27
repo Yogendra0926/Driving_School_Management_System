@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -134,8 +134,14 @@ export function Workspace({ d, page = "Overview" }) {
   const teacher = me.role === "Instructor";
   const student = me.role === "Student";
 
-  const students = people.filter((x) => x.role === "Student");
-  const teachers = people.filter((x) => x.role === "Instructor");
+  const students = useMemo(
+    () => people.filter((x) => x.role === "Student"),
+    [people],
+  );
+  const teachers = useMemo(
+    () => people.filter((x) => x.role === "Instructor"),
+    [people],
+  );
 
   const [selectedStudent, setSelectedStudent] = useState(students[0]?.id);
   const [board, setBoard] = useState(false);
@@ -153,19 +159,47 @@ export function Workspace({ d, page = "Overview" }) {
   const setTab = (mod, tab) =>
     setSubTabs((prev) => ({ ...prev, [mod]: tab }));
 
+  const peopleMap = useMemo(() => {
+    const m = new Map();
+    for (const p of people) m.set(p.id, p);
+    return m;
+  }, [people]);
+  const vehicleMap = useMemo(() => {
+    const m = new Map();
+    for (const v of vehicles) m.set(v.id, v);
+    return m;
+  }, [vehicles]);
+  const courseMap = useMemo(() => {
+    const m = new Map();
+    for (const c of courses) m.set(c.id, c);
+    return m;
+  }, [courses]);
+  const enrollmentCourseByStudent = useMemo(() => {
+    const m = new Map();
+    for (const e of d.enrollments || []) {
+      if (!m.has(e.student) || e.active) m.set(e.student, e.course);
+    }
+    return m;
+  }, [d.enrollments]);
+  const creditsByStudentKind = useMemo(() => {
+    const m = new Map();
+    for (const l of ledger) {
+      const key = `${l.student}:${l.kind}`;
+      m.set(key, (m.get(key) || 0) + (l.available || 0));
+    }
+    return m;
+  }, [ledger]);
+
   const navigateSection = (section) => router.push(getSectionHref(section));
-  const who = (i) => byId(people, i)?.name || "—";
-  const car = (i) => byId(vehicles, i)?.name || "—";
-  const pack = (i) =>
-    byId(
-      courses,
-      (d.enrollments || []).find((e) => e.student === i)?.course,
-    );
-  const enrolled = students.filter((x) => pack(x.id));
+  const who = (i) => peopleMap.get(i)?.name || "—";
+  const car = (i) => vehicleMap.get(i)?.name || "—";
+  const pack = (i) => courseMap.get(enrollmentCourseByStudent.get(i));
+  const enrolled = useMemo(
+    () => students.filter((x) => enrollmentCourseByStudent.has(x.id)),
+    [students, enrollmentCourseByStudent],
+  );
   const credits = (i, k = "Practical") =>
-    ledger
-      .filter((x) => x.student === i && x.kind === k)
-      .reduce((a, x) => a + x.available, 0);
+    creditsByStudentKind.get(`${i}:${k}`) || 0;
   const outstanding = (i) => d.balances?.[i] || 0;
   const idObj = (x) => ({ id: x.id });
 

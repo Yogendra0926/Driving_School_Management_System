@@ -36,7 +36,14 @@ export async function fetchAvailableSlots(params = {}) {
 
 export async function bookLessonApi(payload) {
   const { data } = await api.post("/lessons/book", payload);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
+  queryClient.invalidateQueries({ queryKey: ["availability"] });
+  queryClient.invalidateQueries({ queryKey: ["my-lessons"] });
+  if (payload?.student_id) {
+    queryClient.invalidateQueries({
+      queryKey: ["student-profile", Number(payload.student_id)],
+    });
+  }
   return data;
 }
 
@@ -59,25 +66,31 @@ export async function fetchAuditHistory(limitRows = 100, offset = 0) {
 
 export async function rescheduleLessonApi(lessonId, payload) {
   const { data } = await api.patch(`/lessons/${lessonId}/reschedule`, payload);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
+  queryClient.invalidateQueries({ queryKey: ["availability"] });
+  queryClient.invalidateQueries({ queryKey: ["my-lessons"] });
   return data;
 }
 
 export async function cancelLessonApi(lessonId, payload) {
   const { data } = await api.patch(`/lessons/${lessonId}/cancel`, payload);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
+  queryClient.invalidateQueries({ queryKey: ["availability"] });
+  queryClient.invalidateQueries({ queryKey: ["my-lessons"] });
   return data;
 }
 
 export async function adminReassignLesson(lessonId, payload) {
   const { data } = await api.patch(`/admin/lessons/${lessonId}/reassign`, payload);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
+  queryClient.invalidateQueries({ queryKey: ["availability"] });
+  queryClient.invalidateQueries({ queryKey: ["my-lessons"] });
   return data;
 }
 
 export async function submitCourseReview(payload) {
   const { data } = await api.post("/lessons/review", payload);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
   return data;
 }
 
@@ -134,7 +147,10 @@ export async function uploadDocument(ownerId, docType, file) {
   const fd = new FormData();
   fd.append("file", file);
   const { data } = await api.post(`/files/${ownerId}/${docType}`, fd);
-  queryClient.invalidateQueries();
+  queryClient.invalidateQueries({ queryKey: ["state"] });
+  queryClient.invalidateQueries({
+    queryKey: ["student-profile", Number(ownerId)],
+  });
   return data;
 }
 
@@ -156,7 +172,8 @@ export async function openRazorpayCheckout() {
       handler: async (payload) => {
         try {
           await api.post("/verify", payload);
-          queryClient.invalidateQueries();
+          queryClient.invalidateQueries({ queryKey: ["state"] });
+          queryClient.invalidateQueries({ queryKey: ["metrics"] });
           toast("Test payment verified");
         } catch (err) {
           toast(errorText(err));

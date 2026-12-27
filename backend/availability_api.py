@@ -188,8 +188,16 @@ def available_vehicles(
         start, end = _parse_window(target_day, start_time, duration_min, cfg)
         all_courses = rows(c, courses)
         all_vehicles = rows(c, fleet)
-        busy_rows = rows(c, slots, slots.c.status.in_(live + ["Completed", "No Show"]))
-        outage_rows = rows(c, leave)
+        win_start = datetime.combine(target_day - timedelta(days=1), time(0, 0))
+        win_end = datetime.combine(target_day + timedelta(days=5), time(0, 0))
+        busy_rows = rows(
+            c,
+            slots,
+            slots.c.status.in_(live),
+            slots.c.end >= win_start,
+            slots.c.start < win_end,
+        )
+        outage_rows = rows(c, leave, leave.c.end >= win_start, leave.c.start < win_end)
         in_hours = (
             start >= now()
             and start >= datetime.combine(target_day, time(cfg["open"], 0))
@@ -257,8 +265,16 @@ def available_instructors(
         start, end = _parse_window(target_day, start_time, duration_min, cfg)
         req_category = (category or (selected_course["kind"] if selected_course else "")).strip()
         staff = rows(c, users, users.c.role == "Instructor", users.c.active)
-        busy_rows = rows(c, slots, slots.c.status.in_(live + ["Completed", "No Show"]))
-        outage_rows = rows(c, leave)
+        win_start = datetime.combine(target_day - timedelta(days=1), time(0, 0))
+        win_end = datetime.combine(target_day + timedelta(days=5), time(0, 0))
+        busy_rows = rows(
+            c,
+            slots,
+            slots.c.status.in_(live),
+            slots.c.end >= win_start,
+            slots.c.start < win_end,
+        )
+        outage_rows = rows(c, leave, leave.c.end >= win_start, leave.c.start < win_end)
         in_hours = (
             start >= now()
             and start >= datetime.combine(target_day, time(cfg["open"], 0))

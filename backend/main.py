@@ -2,6 +2,7 @@ import asyncio
 import io
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -69,7 +70,7 @@ from db import (
     users,
 )
 from delivery import mirror
-from events import broadcast
+from events import broadcast, get_ws_version
 from finance import due, metrics, payroll, report, rupees
 from schedule import live
 from seed import seed, skills
@@ -77,12 +78,12 @@ from seed import seed, skills
 
 def reminders():
     with engine.begin() as c:
-        cfg = lock(c)
+        cfg = get(c, settings, 1)["data"]
         today = now().date()
         staff = [
             u["id"] for u in rows(c, users, users.c.role.in_(["Owner", "Office"]), users.c.active)
         ]
-        muted = {u["id"] for u in rows(c, users) if u["profile"].get("reminders") == False}
+        muted = {u["id"] for u in rows(c, users) if (u["profile"] or {}).get("reminders") == False}
 
         def send(ids, key, msg):
             for i in set(ids) - muted:
@@ -113,20 +114,29 @@ def reminders():
             for k in ("insurance", "service", "pollution"):
                 if v["details"].get(k) and v["details"][k] <= str(today + timedelta(days=7)):
                     send(staff, k + str(v["id"]), v["name"] + " · " + k + " due")
-        amounts = {}
-        for r in rows(c, money):
-            if r["student"]:
-                amounts[r["student"]] = amounts.get(r["student"], 0) + due([r])
-        for i, n in amounts.items():
-            if n > 0:
-                send([i], "fees", "Balance due · " + rupees(n))
+        from finance import signs
+
+        signed_amount = sa.case(
+            *[(money.c.kind == k, money.c.amount * v) for k, v in signs.items()],
+            else_=0,
+        )
+        for sid, total_due in c.execute(
+            sa.select(money.c.student, sa.func.sum(signed_amount))
+            .where(money.c.student.is_not(None))
+            .group_by(money.c.student)
+        ):
+            if total_due and total_due > 0:
+                send([sid], "fees", "Balance due · " + rupees(total_due))
 
 
 @asynccontextmanager
 async def lifespan(app):
     scheduler = BackgroundScheduler(timezone="Asia/Kolkata")
     scheduler.add_job(
-        reminders, "interval", minutes=30, next_run_time=datetime.now(ZoneInfo("Asia/Kolkata"))
+        reminders,
+        "interval",
+        minutes=30,
+        next_run_time=datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(seconds=60),
     )
     scheduler.add_job(mirror, "interval", minutes=5)
     scheduler.start()
@@ -160,6 +170,7 @@ if env("APP_ENV") == "development":
 
 @app.middleware("http")
 async def guard(r, call_next):
+    t0 = time.perf_counter()
     if (
         r.method == "POST"
         and r.headers.get("origin") not in origins
@@ -169,8 +180,10 @@ async def guard(r, call_next):
     if int(r.headers.get("content-length", "0")) > 5100000:
         return JSONResponse({"detail": "Upload up to 5 MB"}, 413)
     response = await call_next(r)
+    dt_ms = (time.perf_counter() - t0) * 1000
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Server-Timing"] = f"total;dur={dt_ms:.1f}"
     return response
 
 
@@ -220,17 +233,119 @@ def contact(r: Request, p: dict):
         return dict(id=i)
 
 
+_QUERY_POOL = ThreadPoolExecutor(max_workers=16)
+_USER_PUBLIC_COLS = [col for col in users.c if col.name != "password"]
+_DOC_META_COLS = [col for col in docs.c if col.name != "content"]
+
+
+def _run_parallel(tasks: dict):
+    if not tasks:
+        return {}
+    futures = {key: _QUERY_POOL.submit(fn) for key, fn in tasks.items()}
+    return {key: fut.result() for key, fut in futures.items()}
+
+
+def _q(fn):
+    def _wrapped():
+        with engine.connect() as conn:
+            return fn(conn)
+
+    return _wrapped
+
+
 def permissions(c, u):
     i = u["id"]
     if u["role"] == "Parent":
-        return [r["student"] for r in rows(c, links, links.c.parent == i)]
+        return [r[0] for r in c.execute(sa.select(links.c.student).where(links.c.parent == i))]
     if u["role"] == "Student":
         return [i]
     if u["role"] == "Instructor":
         return list(
-            {r["student"] for r in rows(c, slots, slots.c.teacher == i, slots.c.status.in_(live))}
+            {
+                r[0]
+                for r in c.execute(
+                    sa.select(slots.c.student).where(
+                        slots.c.teacher == i, slots.c.status.in_(live)
+                    )
+                )
+            }
         )
-    return [r["id"] for r in rows(c, users, users.c.role == "Student")]
+    return [r[0] for r in c.execute(sa.select(users.c.id).where(users.c.role == "Student"))]
+
+
+@app.get("/api/bootstrap")
+def bootstrap_state(r: Request):
+    with engine.connect() as c:
+        u = current(c, r)
+    i = u["id"]
+    res = _run_parallel(
+        {
+            "courses": _q(lambda c: rows(c, courses)),
+            "settings": _q(lambda c: get(c, settings, 1)["data"]),
+            "notices": _q(
+                lambda c: [
+                    dict(x)
+                    for x in c.execute(
+                        sa.select(notices)
+                        .where(notices.c.user == i)
+                        .order_by(notices.c.id.desc())
+                        .limit(50)
+                    ).mappings()
+                ]
+            ),
+            "unread": _q(
+                lambda c: c.scalar(
+                    sa.select(sa.func.count())
+                    .select_from(notices)
+                    .where(notices.c.user == i, notices.c.seen == False)
+                )
+                or 0
+            ),
+        }
+    )
+    return jsonable_encoder(
+        {
+            "me": public(u),
+            "courses": res["courses"],
+            "settings": res["settings"],
+            "notices": res["notices"],
+            "unreadCount": res["unread"],
+            "skills": skills,
+            "gemini": advice.available(),
+            "razor": bool(
+                env("RAZORPAY_KEY_ID", "").startswith("rzp_test_") and env("RAZORPAY_KEY_SECRET")
+            ),
+            "demo": demo and u["role"] == "Owner",
+            "localCheckout": demo,
+        },
+        custom_encoder={Decimal: str},
+    )
+
+
+@app.get("/api/notifications")
+def list_notifications(r: Request, limit_rows: int = 50, offset: int = 0):
+    with engine.connect() as c:
+        u = current(c, r)
+        lim = max(1, min(limit_rows, 200))
+        items = [
+            dict(x)
+            for x in c.execute(
+                sa.select(notices)
+                .where(notices.c.user == u["id"])
+                .order_by(notices.c.id.desc())
+                .limit(lim)
+                .offset(max(0, offset))
+            ).mappings()
+        ]
+        unread = (
+            c.scalar(
+                sa.select(sa.func.count())
+                .select_from(notices)
+                .where(notices.c.user == u["id"], notices.c.seen == False)
+            )
+            or 0
+        )
+        return jsonable_encoder({"items": items, "unreadCount": unread})
 
 
 @app.get("/api/state")
@@ -242,33 +357,16 @@ def state(r: Request):
         owner = role == "Owner"
         office = owner or role == "Office"
         teacher = role == "Instructor"
-        ids = permissions(c, u)
-        people = []
-        for x in rows(c, users):
-            if x["id"] == i or office:
-                person = public(x)
-                if not owner and x["role"] == "Instructor":
-                    person["profile"].pop("rate", None)
-                people.append(person)
-            elif x["role"] == "Instructor" or x["id"] in ids:
-                people.append(
-                    dict(
-                        id=x["id"],
-                        name=x["name"],
-                        role=x["role"],
-                        profile={
-                            k: x["profile"][k]
-                            for k in ["pickup", "female", "skills"]
-                            if k in x["profile"]
-                        },
-                    )
-                )
+        ids = None if office else permissions(c, u)
 
-        def scoped(t):
-            return rows(c, t, t.c.student.in_(ids))
-
-        bookings = (
-            rows(c, slots)
+    tasks = {
+        "people_raw": _q(lambda c: [dict(x) for x in c.execute(sa.select(*_USER_PUBLIC_COLS)).mappings()]),
+        "vehicles": _q(lambda c: rows(c, fleet)),
+        "courses": _q(lambda c: rows(c, courses)),
+        "notices": _q(lambda c: rows(c, notices, notices.c.user == i)),
+        "settings": _q(lambda c: get(c, settings, 1)["data"]),
+        "bookings": _q(
+            lambda c: rows(c, slots)
             if office
             else rows(
                 c,
@@ -279,120 +377,184 @@ def state(r: Request):
                 ),
             )
             if teacher
-            else scoped(slots)
-        )
-        vehicles = rows(c, fleet)
-        if not office:
-            for v in vehicles:
-                v["details"] = {}
-        result = dict(
-            me=public(u),
-            people=people,
-            vehicles=vehicles,
-            courses=rows(c, courses),
-            bookings=bookings,
-            ledger=scoped(ledger),
-            enrollments=scoped(enrol),
-            notices=rows(c, notices, notices.c.user == i),
-            transactions=rows(c, money)
+            else rows(c, slots, slots.c.student.in_(ids))
+        ),
+        "transactions": _q(
+            lambda c: rows(c, money)
             if owner
             else rows(c, money, money.c.teacher == i)
             if teacher
-            else scoped(money),
-            settings=get(c, settings, 1)["data"],
-            skills=skills,
-            gemini=advice.available(),
-            razor=bool(
-                env("RAZORPAY_KEY_ID", "").startswith("rzp_test_") and env("RAZORPAY_KEY_SECRET")
-            ),
-            demo=demo
-            and owner
-            and any(
-                person["email"] == "student1@drivora.test"
-                for person in people
-                if person.get("email")
-            ),
-            localCheckout=demo,
-            purchases=scoped(purchases) if office or role == "Student" else [],
-        )
-        if not teacher:
-            result.update(
-                licences=scoped(lic),
-                attempts=rows(c, attempts, attempts.c.student.in_(ids), attempts.c.score != None),
-                tests=rows(c, tests, tests.c.booking.in_([b["id"] for b in bookings])),
-                documents=[
-                    dict(x)
-                    for x in c.execute(
-                        sa.select(*[col for col in docs.c if col.name != "content"]).where(
-                            True if office else docs.c.owner == i
-                        )
-                    ).mappings()
-                ],
-            )
-        if office:
-            result.update(
-                leads=rows(c, leads),
-                fines=rows(c, fine),
-                outages=rows(c, leave),
-                queue=rows(c, queue),
-                links=rows(c, links),
-                history=[
-                    dict(x)
-                    for x in c.execute(
-                        sa.select(audit).order_by(audit.c.id.desc()).limit(100)
-                    ).mappings()
-                ],
-            )
-        if owner:
-            result.update(questions=rows(c, questions))
-        # Single-pass O(M) balance aggregation instead of O(N*M)
-        tx_by_student = {}
-        for x in result["transactions"]:
-            sid = x.get("student")
-            if sid:
-                tx_by_student.setdefault(sid, []).append(x)
-        result["balances"] = {
-            sid: str(due(tx_by_student.get(sid, []))) for sid in ids
-        }
+            else rows(c, money, money.c.student.in_(ids))
+        ),
+    }
 
-        # Single-pass O(B) instructor earnings aggregation
-        result["earnings"] = {}
-        if owner or teacher:
-            today = now().date()
-            week_start = today - timedelta(days=today.weekday())
-            month_start = today.replace(day=1)
-            bookings_by_teacher = {}
-            for b in bookings:
-                tid = b.get("teacher")
-                if tid and b["start"].date() <= today:
-                    bookings_by_teacher.setdefault(tid, []).append(b)
-            for person in people:
-                if person["role"] != "Instructor" or "rate" not in person["profile"]:
-                    continue
-                t_bookings = bookings_by_teacher.get(person["id"], [])
-                rate = person["profile"]["rate"]
-                summary = {}
-                for key, start in [
-                    ("Daily", today),
-                    ("Weekly", week_start),
-                    ("Monthly", month_start),
-                ]:
-                    mins, wage = payroll(
-                        [b for b in t_bookings if b["start"].date() >= start],
-                        rate,
-                    )
-                    summary[key] = f"{mins} min · {rupees(wage)}"
-                result["earnings"][person["id"]] = summary
+    if office:
+        tasks.update(
+            {
+                "ledger": _q(lambda c: rows(c, ledger)),
+                "enrollments": _q(lambda c: rows(c, enrol)),
+                "purchases": _q(lambda c: rows(c, purchases)),
+                "licences": _q(lambda c: rows(c, lic)),
+                "attempts": _q(lambda c: rows(c, attempts, attempts.c.score != None)),
+                "tests": _q(lambda c: rows(c, tests)),
+                "docs_all": _q(lambda c: [dict(x) for x in c.execute(sa.select(*_DOC_META_COLS)).mappings()]),
+                "leads": _q(lambda c: rows(c, leads)),
+                "fines": _q(lambda c: rows(c, fine)),
+                "outages": _q(lambda c: rows(c, leave)),
+                "queue": _q(lambda c: rows(c, queue)),
+                "links": _q(lambda c: rows(c, links)),
+                "history": _q(
+                    lambda c: [
+                        dict(x)
+                        for x in c.execute(sa.select(audit).order_by(audit.c.id.desc()).limit(100)).mappings()
+                    ]
+                ),
+            }
+        )
+        if owner:
+            tasks["questions"] = _q(lambda c: rows(c, questions))
+    else:
+        tasks["ledger"] = _q(lambda c: rows(c, ledger, ledger.c.student.in_(ids)))
+        tasks["enrollments"] = _q(lambda c: rows(c, enrol, enrol.c.student.in_(ids)))
+        if role == "Student":
+            tasks["purchases"] = _q(lambda c: rows(c, purchases, purchases.c.student.in_(ids)))
+        if not teacher:
+            tasks.update(
+                {
+                    "licences": _q(lambda c: rows(c, lic, lic.c.student.in_(ids))),
+                    "attempts": _q(
+                        lambda c: rows(c, attempts, attempts.c.student.in_(ids), attempts.c.score != None)
+                    ),
+                    "docs_all": _q(
+                        lambda c: [
+                            dict(x)
+                            for x in c.execute(
+                                sa.select(*_DOC_META_COLS).where(docs.c.owner == i)
+                            ).mappings()
+                        ]
+                    ),
+                }
+            )
+
+    res = _run_parallel(tasks)
+    raw_people = res["people_raw"]
+    if office:
+        ids = [x["id"] for x in raw_people if x["role"] == "Student"]
+
+    people = []
+    for x in raw_people:
+        if x["id"] == i or office:
+            person = dict(x)
+            if not owner and x["role"] == "Instructor":
+                person["profile"] = dict(person.get("profile") or {})
+                person["profile"].pop("rate", None)
+            people.append(person)
+        elif x["role"] == "Instructor" or x["id"] in ids:
+            prof = x.get("profile") or {}
+            people.append(
+                dict(
+                    id=x["id"],
+                    name=x["name"],
+                    role=x["role"],
+                    profile={k: prof[k] for k in ["pickup", "female", "skills"] if k in prof},
+                )
+            )
+
+    bookings = res["bookings"]
+    vehicles = res["vehicles"]
+    if not office:
+        for v in vehicles:
+            v["details"] = {}
+
+    result = dict(
+        me=public(u),
+        people=people,
+        vehicles=vehicles,
+        courses=res["courses"],
+        bookings=bookings,
+        ledger=res["ledger"],
+        enrollments=res["enrollments"],
+        notices=res["notices"],
+        transactions=res["transactions"],
+        settings=res["settings"],
+        skills=skills,
+        gemini=advice.available(),
+        razor=bool(
+            env("RAZORPAY_KEY_ID", "").startswith("rzp_test_") and env("RAZORPAY_KEY_SECRET")
+        ),
+        demo=demo
+        and owner
+        and any(person.get("email") == "student1@drivora.test" for person in people),
+        localCheckout=demo,
+        purchases=res.get("purchases", []),
+    )
+
+    if not teacher:
+        booking_ids = {b["id"] for b in bookings}
         if office:
-            result["assets"] = [
-                dict(x)
-                for x in c.execute(
-                    sa.select(docs.c.id, docs.c.kind, docs.c.status).where(
-                        sa.or_(docs.c.kind.like("Fine-%"), docs.c.kind.like("Vehicle-%"))
-                    )
-                ).mappings()
-            ]
-        return jsonable_encoder(result, custom_encoder={Decimal: str})
+            all_tests = [t for t in res["tests"] if t["booking"] in booking_ids]
+        else:
+            with engine.connect() as c:
+                all_tests = rows(c, tests, tests.c.booking.in_(list(booking_ids))) if booking_ids else []
+        docs_all = res["docs_all"]
+        result.update(
+            licences=res["licences"],
+            attempts=res["attempts"],
+            tests=all_tests,
+            documents=docs_all,
+        )
+    if office:
+        result.update(
+            leads=res["leads"],
+            fines=res["fines"],
+            outages=res["outages"],
+            queue=res["queue"],
+            links=res["links"],
+            history=res["history"],
+            assets=[
+                {"id": d["id"], "kind": d["kind"], "status": d["status"]}
+                for d in res["docs_all"]
+                if d["kind"].startswith("Fine-") or d["kind"].startswith("Vehicle-")
+            ],
+        )
+    if owner:
+        result.update(questions=res["questions"])
+
+    tx_by_student = {}
+    for x in result["transactions"]:
+        sid = x.get("student")
+        if sid:
+            tx_by_student.setdefault(sid, []).append(x)
+    result["balances"] = {sid: str(due(tx_by_student.get(sid, []))) for sid in ids}
+
+    result["earnings"] = {}
+    if owner or teacher:
+        today = now().date()
+        week_start = today - timedelta(days=today.weekday())
+        month_start = today.replace(day=1)
+        bookings_by_teacher = {}
+        for b in bookings:
+            tid = b.get("teacher")
+            if tid and b["start"].date() <= today:
+                bookings_by_teacher.setdefault(tid, []).append(b)
+        for person in people:
+            if person["role"] != "Instructor" or "rate" not in (person.get("profile") or {}):
+                continue
+            t_bookings = bookings_by_teacher.get(person["id"], [])
+            rate = person["profile"]["rate"]
+            summary = {}
+            for key, start in [
+                ("Daily", today),
+                ("Weekly", week_start),
+                ("Monthly", month_start),
+            ]:
+                mins, wage = payroll(
+                    [b for b in t_bookings if b["start"].date() >= start],
+                    rate,
+                )
+                summary[key] = f"{mins} min · {rupees(wage)}"
+            result["earnings"][person["id"]] = summary
+    return jsonable_encoder(result, custom_encoder={Decimal: str})
 
 
 events = {
@@ -669,50 +831,71 @@ def get_history(r: Request, limit_rows: int = 100, offset: int = 0):
 def student_profile_detail(r: Request, student_id: int):
     with engine.connect() as c:
         u = current(c, r)
-        ids = permissions(c, u)
-        check(student_id in ids or u["role"] in ("Owner", "Office"))
-        person = get(c, users, student_id)
-        check(person["role"] == "Student", "Student not found", 404)
-        enrollment = one(c, enrol, enrol.c.student == student_id, enrol.c.active)
-        active_course = get(c, courses, enrollment["course"]) if enrollment else None
-        student_bookings = sorted(
-            rows(c, slots, slots.c.student == student_id),
-            key=lambda b: b["start"],
-            reverse=True,
-        )
-        student_ledger = rows(c, ledger, ledger.c.student == student_id)
-        student_tx = (
-            rows(c, money, money.c.student == student_id)
-            if u["role"] != "Instructor"
-            else []
-        )
-        student_lic = one(c, lic, lic.c.student == student_id) if u["role"] != "Instructor" else None
-        student_docs = (
-            [
+        if u["role"] not in ("Owner", "Office"):
+            ids = permissions(c, u)
+            check(student_id in ids)
+
+    tasks = {
+        "person": _q(lambda c: get(c, users, student_id)),
+        "enrol_course": _q(
+            lambda c: c.execute(
+                sa.select(enrol, *[col.label(f"_c_{col.name}") for col in courses.c])
+                .select_from(enrol.join(courses, courses.c.id == enrol.c.course))
+                .where(enrol.c.student == student_id, enrol.c.active)
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        ),
+        "bookings": _q(
+            lambda c: [
                 dict(x)
                 for x in c.execute(
-                    sa.select(*[col for col in docs.c if col.name != "content"]).where(
-                        docs.c.owner == student_id
-                    )
+                    sa.select(slots).where(slots.c.student == student_id).order_by(slots.c.start.desc())
                 ).mappings()
             ]
-            if u["role"] != "Instructor"
-            else []
-        )
-        return jsonable_encoder(
+        ),
+        "ledger": _q(lambda c: rows(c, ledger, ledger.c.student == student_id)),
+    }
+    if u["role"] != "Instructor":
+        tasks.update(
             {
-                "student": public(person),
-                "enrollment": enrollment,
-                "course": active_course,
-                "bookings": student_bookings,
-                "ledger": student_ledger,
-                "transactions": student_tx,
-                "balance": str(due(student_tx)),
-                "licence": student_lic,
-                "documents": student_docs,
-            },
-            custom_encoder={Decimal: str},
+                "tx": _q(lambda c: rows(c, money, money.c.student == student_id)),
+                "lic": _q(lambda c: one(c, lic, lic.c.student == student_id)),
+                "docs": _q(
+                    lambda c: [
+                        dict(x)
+                        for x in c.execute(
+                            sa.select(*_DOC_META_COLS).where(docs.c.owner == student_id)
+                        ).mappings()
+                    ]
+                ),
+            }
         )
+
+    res = _run_parallel(tasks)
+    person = res["person"]
+    check(person["role"] == "Student", "Student not found", 404)
+    ec = res["enrol_course"]
+    enrollment = {k: v for k, v in ec.items() if not k.startswith("_c_")} if ec else None
+    active_course = (
+        {k[3:]: v for k, v in ec.items() if k.startswith("_c_")} if ec else None
+    )
+    student_tx = res.get("tx", [])
+    return jsonable_encoder(
+        {
+            "student": public(person),
+            "enrollment": enrollment,
+            "course": active_course,
+            "bookings": res["bookings"],
+            "ledger": res["ledger"],
+            "transactions": student_tx,
+            "balance": str(due(student_tx)),
+            "licence": res.get("lic"),
+            "documents": res.get("docs", []),
+        },
+        custom_encoder={Decimal: str},
+    )
 
 
 @app.websocket("/api/ws")
@@ -720,14 +903,25 @@ async def websocket(ws: WebSocket):
     token = ws.cookies.get("access", "")
     try:
         check(ws.headers.get("origin") in origins)
+        with engine.connect() as c:
+            u = identity(c, token)
         last = await run_in_threadpool(pulse, token)
         await ws.accept()
         await ws.send_json({**last, "event": "ws.connected"})
+        last_ver = get_ws_version(u["id"], u["role"])
+        last_db_check = time.monotonic()
         while True:
             try:
-                await asyncio.wait_for(ws.receive_text(), timeout=2.5)
+                await asyncio.wait_for(ws.receive_text(), timeout=2.0)
             except asyncio.TimeoutError:
                 pass
+            cur_ver = get_ws_version(u["id"], u["role"])
+            now_mono = time.monotonic()
+            # Only query TiDB when an event was broadcast or every 30s as fallback
+            if cur_ver == last_ver and (now_mono - last_db_check) < 30.0:
+                continue
+            last_ver = cur_ver
+            last_db_check = now_mono
             data = await run_in_threadpool(pulse, token)
             if data["id"] != last["id"]:
                 if data["id"][1] != last["id"][1]:

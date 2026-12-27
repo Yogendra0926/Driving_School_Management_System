@@ -79,9 +79,41 @@ export async function run(action, payload = {}, key) {
     (typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random()}`);
+
+  // Optimistic update for marking notifications as read
+  if (action === "read") {
+    queryClient.setQueryData(["state"], (prev) =>
+      prev && Array.isArray(prev.notices)
+        ? { ...prev, notices: prev.notices.map((n) => ({ ...n, seen: true })) }
+        : prev,
+    );
+  }
+
   const { data } = await api.post(`/action/${action}`, payload, {
     headers: { "Idempotency-Key": idempotencyKey },
   });
-  queryClient.invalidateQueries();
+
+  if (action !== "read") {
+    queryClient.invalidateQueries({ queryKey: ["state"] });
+  }
+  if (
+    ["book", "reschedule", "lesson", "breakdown", "absence", "wait", "repeat", "trial", "handover"].includes(
+      action,
+    )
+  ) {
+    queryClient.invalidateQueries({ queryKey: ["availability"] });
+    queryClient.invalidateQueries({ queryKey: ["my-lessons"] });
+  }
+  if (payload?.student) {
+    queryClient.invalidateQueries({
+      queryKey: ["student-profile", Number(payload.student)],
+    });
+  }
+  if (["transaction", "enroll", "course", "fine", "refund"].includes(action)) {
+    queryClient.invalidateQueries({ queryKey: ["metrics"] });
+  }
+  if (["settings", "course", "user"].includes(action)) {
+    queryClient.invalidateQueries({ queryKey: ["school"] });
+  }
   return data;
 }
