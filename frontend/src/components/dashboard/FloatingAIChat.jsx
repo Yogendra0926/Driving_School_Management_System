@@ -1,8 +1,23 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { MessageSquarePlus, Sparkles, X } from "lucide-react";
-import { AIAssistantPanel } from "@/components/dashboard/AIAssistantPanel";
+
+const AIAssistantPanel = dynamic(
+  () =>
+    import("@/components/dashboard/AIAssistantPanel").then(
+      (mod) => mod.AIAssistantPanel,
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--muted)]">
+        Loading AI Assistant…
+      </div>
+    ),
+  },
+);
 
 export function FloatingAIChat() {
   const [open, setOpen] = useState(false);

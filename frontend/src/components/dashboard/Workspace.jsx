@@ -18,6 +18,7 @@ import {
   RTO_STATUSES,
   LIVE_LESSON_STATUSES,
   getSectionHref,
+  resolveSection,
 } from "@/config/navigation";
 import {
   today,
@@ -43,18 +44,71 @@ import {
   OrdersTable,
   Availability,
 } from "@/components/dashboard/CoursesPanel";
-import { AvailableResourcesPanel } from "@/components/dashboard/AvailableResourcesPanel";
-import { AIAssistantPanel } from "@/components/dashboard/AIAssistantPanel";
 import { BookingWizardModal } from "@/components/dashboard/BookingWizardModal";
-import {
-  Cards,
-  Insights,
-  Calendar,
-  Coach,
-  Progress,
-  Quiz,
-  Upload,
-} from "@/components/dashboard/InsightsPanel";
+import { DashboardHome } from "@/components/dashboard/DashboardHome";
+import { UnifiedStudentProfile } from "@/components/dashboard/UnifiedStudentProfile";
+
+const AvailableResourcesPanel = dynamic(
+  () =>
+    import("@/components/dashboard/AvailableResourcesPanel").then(
+      (mod) => mod.AvailableResourcesPanel,
+    ),
+  { ssr: false, loading: () => <p className="text-xs">Loading availability…</p> },
+);
+
+const AIAssistantPanel = dynamic(
+  () =>
+    import("@/components/dashboard/AIAssistantPanel").then(
+      (mod) => mod.AIAssistantPanel,
+    ),
+  { ssr: false, loading: () => <p className="text-xs">Loading AI Assistant…</p> },
+);
+
+const Insights = dynamic(
+  () =>
+    import("@/components/dashboard/InsightsPanel").then((mod) => mod.Insights),
+  { ssr: false, loading: () => <p className="text-xs">Loading analytics…</p> },
+);
+
+const Calendar = dynamic(
+  () =>
+    import("@/components/dashboard/InsightsPanel").then((mod) => mod.Calendar),
+  { ssr: false, loading: () => <p className="text-xs">Loading calendar…</p> },
+);
+
+const Coach = dynamic(
+  () => import("@/components/dashboard/InsightsPanel").then((mod) => mod.Coach),
+  { ssr: false, loading: () => <p className="text-xs">Loading coach…</p> },
+);
+
+const Progress = dynamic(
+  () =>
+    import("@/components/dashboard/InsightsPanel").then((mod) => mod.Progress),
+  { ssr: false, loading: () => <p className="text-xs">Loading progress…</p> },
+);
+
+const Quiz = dynamic(
+  () => import("@/components/dashboard/InsightsPanel").then((mod) => mod.Quiz),
+  { ssr: false, loading: () => <p className="text-xs">Loading quiz…</p> },
+);
+
+const Upload = dynamic(
+  () => import("@/components/dashboard/InsightsPanel").then((mod) => mod.Upload),
+  { ssr: false, loading: () => <p className="text-xs">Loading uploader…</p> },
+);
+
+function MiniCards({ items = {} }) {
+  return (
+    <div className="quad">
+      {Object.entries(items).map(([name, val]) => (
+        <div className="panel metric" key={name}>
+          <small>{name}</small>
+          <b>{val}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const PickupMap = dynamic(
   () =>
@@ -90,6 +144,14 @@ export function Workspace({ d, page = "Overview" }) {
   const [schedTeacher, setSchedTeacher] = useState("");
   const [schedVehicle, setSchedVehicle] = useState("");
   const [schedStatus, setSchedStatus] = useState("");
+  const [subTabs, setSubTabs] = useState({});
+
+  const resolved = resolveSection(page, me.role);
+  const activeModule = resolved.module;
+  const getTab = (mod, fallback) =>
+    subTabs[mod] || (activeModule === mod && resolved.tab) || fallback;
+  const setTab = (mod, tab) =>
+    setSubTabs((prev) => ({ ...prev, [mod]: tab }));
 
   const navigateSection = (section) => router.push(getSectionHref(section));
   const who = (i) => byId(people, i)?.name || "—";
@@ -396,7 +458,7 @@ export function Workspace({ d, page = "Overview" }) {
       show(
         "Recovery summary",
         <div className="space-y-4">
-          <Cards
+          <MiniCards
             items={{
               Affected: r.affected,
               Recovered: r.recovered,
@@ -764,8 +826,50 @@ export function Workspace({ d, page = "Overview" }) {
       : []),
   ];
 
-  function renderContent() {
-    switch (page) {
+  const openStudentProfile = (studentId) => {
+    if (!studentId) return;
+    show(
+      `${who(studentId)} · Student Profile`,
+      <UnifiedStudentProfile
+        studentId={studentId}
+        d={d}
+        onBookLesson={(sid) => book(sid)}
+        onAssessLesson={assess}
+        onUploadDoc={uploads}
+        onCollectPayment={(sid) => postTransaction("Payment", sid)}
+      />,
+    );
+  };
+
+  const TabBar = ({ mod, tabs, activeTab }) => (
+    <div
+      className="flex flex-wrap gap-1.5 border-b border-[var(--line)] pb-2.5 mb-4"
+      role="tablist"
+    >
+      {tabs.map(([id, label]) => {
+        const active = activeTab === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => setTab(mod, id)}
+            className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+              active
+                ? "bg-[var(--blue)] text-white"
+                : "text-[var(--muted)] hover:bg-[var(--soft)] hover:text-[var(--ink)]"
+            }`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  function renderSectionByKey(sectionKey) {
+    switch (sectionKey) {
       case "Available Vehicles & Instructors":
         return <AvailableResourcesPanel d={d} />;
 
@@ -984,7 +1088,15 @@ export function Workspace({ d, page = "Overview" }) {
               rows={students}
               cols={{
                 ID: "id",
-                Learner: "name",
+                Learner: (x) => (
+                  <button
+                    type="button"
+                    onClick={() => openStudentProfile(x.id)}
+                    className="font-semibold text-[var(--blue)] hover:underline text-left"
+                  >
+                    {x.name}
+                  </button>
+                ),
                 Phone: "phone",
                 Course: (x) => pack(x.id)?.name || "Not enrolled",
                 Left: (x) => credits(x.id),
@@ -992,7 +1104,7 @@ export function Workspace({ d, page = "Overview" }) {
               }}
               actions={(x) => (
                 <>
-                  <Btn onClick={() => outcome(x)}>Profile</Btn>
+                  <Btn onClick={() => openStudentProfile(x.id)}>Profile</Btn>
                   <Btn onClick={() => docsModal(x.id)}>Files</Btn>
                   {pack(x.id) ? (
                     <>
@@ -1086,77 +1198,85 @@ export function Workspace({ d, page = "Overview" }) {
               </Btn>
             </div>
             {staff && (
-              <div className="panel row filters">
-                <select
-                  aria-label="Filter by learner"
-                  value={schedStudent}
-                  onChange={(e) => setSchedStudent(e.target.value)}
-                >
-                  <option value="">All learners</option>
-                  {enrolled.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Filter by instructor"
-                  value={schedTeacher}
-                  onChange={(e) => setSchedTeacher(e.target.value)}
-                >
-                  <option value="">All instructors</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Filter by vehicle"
-                  value={schedVehicle}
-                  onChange={(e) => setSchedVehicle(e.target.value)}
-                >
-                  <option value="">All vehicles</option>
-                  {vehicles.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Filter by status"
-                  value={schedStatus}
-                  onChange={(e) => setSchedStatus(e.target.value)}
-                >
-                  <option value="">All statuses</option>
-                  {[
-                    "Scheduled",
-                    "Confirmed",
-                    "In Progress",
-                    "Completed",
-                    "Cancelled",
-                    "Late Cancelled",
-                    "School Cancelled",
-                    "No Show",
-                  ].map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-                {(schedStudent || schedTeacher || schedVehicle || schedStatus) && (
-                  <Btn
-                    onClick={() => {
-                      setSchedStudent("");
-                      setSchedTeacher("");
-                      setSchedVehicle("");
-                      setSchedStatus("");
-                    }}
+              <details className="panel">
+                <summary className="cursor-pointer text-xs font-semibold text-[var(--ink)]">
+                  Filters{" "}
+                  {(schedStudent || schedTeacher || schedVehicle || schedStatus)
+                    ? "(Active)"
+                    : ""}
+                </summary>
+                <div className="row filters mt-3">
+                  <select
+                    aria-label="Filter by learner"
+                    value={schedStudent}
+                    onChange={(e) => setSchedStudent(e.target.value)}
                   >
-                    Clear filters
-                  </Btn>
-                )}
-              </div>
+                    <option value="">All learners</option>
+                    {enrolled.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by instructor"
+                    value={schedTeacher}
+                    onChange={(e) => setSchedTeacher(e.target.value)}
+                  >
+                    <option value="">All instructors</option>
+                    {teachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by vehicle"
+                    value={schedVehicle}
+                    onChange={(e) => setSchedVehicle(e.target.value)}
+                  >
+                    <option value="">All vehicles</option>
+                    {vehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter by status"
+                    value={schedStatus}
+                    onChange={(e) => setSchedStatus(e.target.value)}
+                  >
+                    <option value="">All statuses</option>
+                    {[
+                      "Scheduled",
+                      "Confirmed",
+                      "In Progress",
+                      "Completed",
+                      "Cancelled",
+                      "Late Cancelled",
+                      "School Cancelled",
+                      "No Show",
+                    ].map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                  {(schedStudent || schedTeacher || schedVehicle || schedStatus) && (
+                    <Btn
+                      onClick={() => {
+                        setSchedStudent("");
+                        setSchedTeacher("");
+                        setSchedVehicle("");
+                        setSchedStatus("");
+                      }}
+                    >
+                      Clear filters
+                    </Btn>
+                  )}
+                </div>
+              </details>
             )}
             {board ? (
               bookingGrid([...filteredBookings].reverse())
@@ -1966,12 +2086,283 @@ export function Workspace({ d, page = "Overview" }) {
           <section className="panel space-y-3">
             <p className="m-0">Section not available for your role.</p>
             <Btn asChild>
-              <Link href="/app">Return to overview</Link>
+              <Link href="/app">Return to dashboard</Link>
             </Btn>
           </section>
         );
     }
   }
+
+  function renderModuleContent() {
+    switch (activeModule) {
+      case "Dashboard":
+      case "Home":
+      case "Today's Lessons": {
+        if (student && resolved.tab === "courses") {
+          return renderSectionByKey("Courses");
+        }
+        if (teacher) {
+          const tab = getTab("Today's Lessons", "home");
+          return (
+            <>
+              <TabBar
+                mod="Today's Lessons"
+                activeTab={tab}
+                tabs={[
+                  ["home", "Today's Lessons"],
+                  ["payroll", "My Payroll"],
+                ]}
+              />
+              {tab === "payroll" ? (
+                renderSectionByKey("Payroll")
+              ) : (
+                <DashboardHome
+                  d={d}
+                  selectedStudent={selectedStudent}
+                  chooser={chooser}
+                  onNavigate={navigateSection}
+                  onOpenBooking={(sid) => book(sid)}
+                  onOpenAddStudent={() => account("Student")}
+                  onOpenCollectPayment={(sid) => postTransaction("Payment", sid)}
+                  onOpenReportBreakdown={() => outage(vehicles[0]?.id)}
+                  onOpenStudentProfile={openStudentProfile}
+                  onOpenLesson={openBooking}
+                  onAssessLesson={assess}
+                />
+              )}
+            </>
+          );
+        }
+        return (
+          <DashboardHome
+            d={d}
+            selectedStudent={selectedStudent}
+            chooser={chooser}
+            onNavigate={navigateSection}
+            onOpenBooking={(sid) => book(sid)}
+            onOpenAddStudent={() => account("Student")}
+            onOpenCollectPayment={(sid) => postTransaction("Payment", sid)}
+            onOpenReportBreakdown={() =>
+              form(
+                "Select vehicle",
+                async (p) => p,
+                [["vehicle", options(vehicles)]],
+                {},
+                (p) => outage(p.vehicle),
+              )
+            }
+            onOpenStudentProfile={openStudentProfile}
+            onOpenLesson={openBooking}
+            onAssessLesson={assess}
+          />
+        );
+      }
+
+      case "Students": {
+        const tab = getTab("Students", "directory");
+        const tabs = [
+          ["directory", "Student Directory"],
+          ["enquiries", "Enquiries & Trials"],
+          ...(owner ? [["courses", "Courses"]] : []),
+        ];
+        return (
+          <>
+            <TabBar mod="Students" activeTab={tab} tabs={tabs} />
+            {tab === "enquiries"
+              ? renderSectionByKey("Enquiries")
+              : tab === "courses" && owner
+                ? renderSectionByKey("Courses")
+                : renderSectionByKey("Learners")}
+          </>
+        );
+      }
+
+      case "Scheduling": {
+        const tab = getTab("Scheduling", "calendar");
+        const tabs = [
+          ["calendar", "Calendar & Lessons"],
+          ["availability", "Available Slots & Resources"],
+          ...(me.role === "Office"
+            ? [
+                ["fleet", "Fleet"],
+                ["staff", "Instructors"],
+              ]
+            : []),
+        ];
+        return (
+          <>
+            <TabBar mod="Scheduling" activeTab={tab} tabs={tabs} />
+            {tab === "availability"
+              ? renderSectionByKey("Available Vehicles & Instructors")
+              : tab === "fleet"
+                ? renderSectionByKey("Fleet")
+                : tab === "staff"
+                  ? renderSectionByKey("Team")
+                  : renderSectionByKey("Schedule")}
+          </>
+        );
+      }
+
+      case "Book Lesson": {
+        const tab = getTab("Book Lesson", "calendar");
+        return (
+          <>
+            <TabBar
+              mod="Book Lesson"
+              activeTab={tab}
+              tabs={[
+                ["calendar", "Book & Schedule"],
+                ["availability", "Available Instructors & Vehicles"],
+              ]}
+            />
+            {tab === "availability"
+              ? renderSectionByKey("Available Vehicles & Instructors")
+              : renderSectionByKey("Schedule")}
+          </>
+        );
+      }
+
+      case "Schedule":
+        return renderSectionByKey("Schedule");
+
+      case "Training & Licence": {
+        const tab = getTab("Training & Licence", "progress");
+        return (
+          <>
+            <TabBar
+              mod="Training & Licence"
+              activeTab={tab}
+              tabs={[
+                ["progress", "Student Progress"],
+                ["practice", "Practice Tests"],
+                ["licences", "RTO & Licences"],
+              ]}
+            />
+            {tab === "practice"
+              ? renderSectionByKey("Practice")
+              : tab === "licences"
+                ? renderSectionByKey("Licences")
+                : renderSectionByKey("Progress")}
+          </>
+        );
+      }
+
+      case "Licences": {
+        const tab = getTab("Licences", "licences");
+        return (
+          <>
+            <TabBar
+              mod="Licences"
+              activeTab={tab}
+              tabs={[
+                ["licences", "RTO & Licences"],
+                ["progress", "Student Progress"],
+              ]}
+            />
+            {tab === "progress"
+              ? renderSectionByKey("Progress")
+              : renderSectionByKey("Licences")}
+          </>
+        );
+      }
+
+      case "Licence":
+        return renderSectionByKey("Licences");
+
+      case "Student Progress":
+        return renderSectionByKey("Progress");
+
+      case "My Progress":
+      case "Progress": {
+        const tab = getTab(activeModule, "progress");
+        const tabs = [
+          ["progress", "Skill Progress"],
+          ["practice", "Practice Tests"],
+          ...(me.role === "Parent" ? [["licences", "Licence Status"]] : []),
+        ];
+        return (
+          <>
+            <TabBar mod={activeModule} activeTab={tab} tabs={tabs} />
+            {tab === "practice"
+              ? renderSectionByKey("Practice")
+              : tab === "licences"
+                ? renderSectionByKey("Licences")
+                : renderSectionByKey("Progress")}
+          </>
+        );
+      }
+
+      case "Fleet & Staff": {
+        const tab = getTab("Fleet & Staff", "vehicles");
+        return (
+          <>
+            <TabBar
+              mod="Fleet & Staff"
+              activeTab={tab}
+              tabs={[
+                ["vehicles", "Vehicles, Maintenance & Fines"],
+                ["staff", "Instructors & Shifts"],
+              ]}
+            />
+            {tab === "staff"
+              ? renderSectionByKey("Team")
+              : renderSectionByKey("Fleet")}
+          </>
+        );
+      }
+
+      case "Report Issue":
+        return (
+          <>
+            <div className="row mb-4">
+              <Btn onClick={() => outage(me.id, "absence")}>
+                Report Instructor Leave
+              </Btn>
+            </div>
+            {renderSectionByKey("Fleet")}
+          </>
+        );
+
+      case "Finance & Reports": {
+        const tab = getTab("Finance & Reports", "payments");
+        return (
+          <>
+            <TabBar
+              mod="Finance & Reports"
+              activeTab={tab}
+              tabs={[
+                ["payments", "Payments & Invoices"],
+                ["payroll", "Instructor Payroll"],
+                ["reports", "Revenue & Business Reports"],
+              ]}
+            />
+            {tab === "payroll"
+              ? renderSectionByKey("Payroll")
+              : tab === "reports"
+                ? renderSectionByKey("Analytics")
+                : renderSectionByKey("Finance")}
+          </>
+        );
+      }
+
+      case "Payments":
+        return renderSectionByKey("Finance");
+
+      case "Settings":
+      case "History":
+      case "Inbox":
+      case "Demo Center":
+      case "AI Assistant":
+        return renderSectionByKey(activeModule);
+
+      default:
+        return renderSectionByKey(page);
+    }
+  }
+
+  const isHomeModule = ["Dashboard", "Home", "Today's Lessons"].includes(
+    activeModule,
+  );
 
   return (
     <>
@@ -1979,26 +2370,24 @@ export function Workspace({ d, page = "Overview" }) {
         <div>
           <small>{me.role} workspace · IST</small>
           <h1>
-            {page === "Overview"
-              ? `Hello, ${me.name.split(" ")[0]}`
-              : page}
+            {isHomeModule ? `Hello, ${me.name.split(" ")[0]}` : activeModule}
           </h1>
         </div>
         {student &&
           !pack(selectedStudent) &&
-          ["Overview", "Licences"].includes(page) && (
+          ["Home", "Licence"].includes(activeModule) && (
             <Button onClick={() => navigateSection("Courses")}>
               Explore courses
             </Button>
           )}
-        {page === "Overview" && ((student && pack(selectedStudent)) || staff) && (
+        {isHomeModule && ((student && pack(selectedStudent)) || staff) && (
           <Button onClick={() => book()}>
             <Plus />
             Schedule lesson
           </Button>
         )}
       </div>
-      {renderContent()}
+      {renderModuleContent()}
     </>
   );
 }

@@ -45,6 +45,18 @@ export async function fetchMyLessons() {
   return data;
 }
 
+export async function fetchStudentProfile(studentId) {
+  const { data } = await api.get(`/students/${studentId}/profile`);
+  return data;
+}
+
+export async function fetchAuditHistory(limitRows = 100, offset = 0) {
+  const { data } = await api.get("/history", {
+    params: { limit_rows: limitRows, offset },
+  });
+  return data;
+}
+
 export async function rescheduleLessonApi(lessonId, payload) {
   const { data } = await api.patch(`/lessons/${lessonId}/reschedule`, payload);
   queryClient.invalidateQueries();

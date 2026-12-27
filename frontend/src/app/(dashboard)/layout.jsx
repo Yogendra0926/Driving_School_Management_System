@@ -1,31 +1,50 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter } from "next/navigation";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { useAppStore } from "@/lib/store";
-import { getSectionHref } from "@/config/navigation";
+import { getSectionHref, resolveSection } from "@/config/navigation";
 import { form, show } from "@/utils/modalHelpers";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { MobileNavigation } from "@/components/layout/MobileNavigation";
-import { Button, Btn } from "@/components/ui/Button";
+import { Btn } from "@/components/ui/Button";
 import { DataGrid } from "@/components/ui/DataGrid";
 import { Facts } from "@/components/ui/Facts";
 import { LoadingState, ErrorState } from "@/components/ui/EmptyState";
-import { FloatingAIChat } from "@/components/dashboard/FloatingAIChat";
 
-function getActiveSection(pathname = "") {
+const FloatingAIChat = dynamic(
+  () =>
+    import("@/components/dashboard/FloatingAIChat").then(
+      (mod) => mod.FloatingAIChat,
+    ),
+  { ssr: false },
+);
+
+function getActiveSection(pathname = "", role = "Owner") {
+  let raw = "Dashboard";
   if (pathname.startsWith("/app/")) {
-    return decodeURIComponent(pathname.replace("/app/", "").split("/")[0] || "Overview");
+    raw = decodeURIComponent(pathname.replace("/app/", "").split("/")[0] || "Dashboard");
+  } else if (pathname.startsWith("/admin/users")) {
+    raw = "Settings";
+  } else if (pathname.startsWith("/admin/students")) {
+    raw = "Students";
+  } else if (pathname.startsWith("/admin/instructors")) {
+    raw = "Fleet & Staff";
+  } else if (pathname.startsWith("/admin/courses")) {
+    raw = "Students";
+  } else if (pathname.startsWith("/admin/bookings")) {
+    raw = "Scheduling";
+  } else if (pathname.startsWith("/admin/settings")) {
+    raw = "Settings";
+  } else if (pathname.startsWith("/instructor")) {
+    raw = "Today's Lessons";
+  } else if (pathname.startsWith("/student")) {
+    raw = "Home";
   }
-  if (pathname.startsWith("/admin/users")) return "Settings";
-  if (pathname.startsWith("/admin/students")) return "Learners";
-  if (pathname.startsWith("/admin/instructors")) return "Team";
-  if (pathname.startsWith("/admin/courses")) return "Settings";
-  if (pathname.startsWith("/admin/bookings")) return "Schedule";
-  if (pathname.startsWith("/admin/settings")) return "Settings";
-  return "Overview";
+  return resolveSection(raw, role).module;
 }
 
 function DashboardShell({ children }) {
@@ -34,8 +53,6 @@ function DashboardShell({ children }) {
   const { data, user, nav, live, isLoading, isError, refetch, logout } = useAuth();
   const [slim, setSlim] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-
-  const activeSection = getActiveSection(pathname);
 
   if (isLoading) {
     return (
@@ -59,7 +76,9 @@ function DashboardShell({ children }) {
     );
   }
 
-  const unreadCount = (data.notices || []).filter((n) => !n.seen).length;
+  const activeSection = getActiveSection(pathname, user.role);
+  const notices = data.notices || [];
+  const unreadCount = notices.filter((n) => !n.seen).length;
 
   function handleToggleSidebar() {
     if (typeof window !== "undefined" && window.innerWidth < 850) {
@@ -69,77 +88,49 @@ function DashboardShell({ children }) {
     }
   }
 
-  function openProfile() {
-    show(
-      user.name,
-      <div className="space-y-4">
-        <p className="m-0 text-sm">
-          {user.email} · {user.role}
-        </p>
-        <div className="row">
-          <Btn
-            onClick={() =>
-              form(
-                "My profile",
-                "profile",
-                [
-                  "name",
-                  "phone",
-                  ...(user.role === "Student"
-                    ? [
-                        "dob?:date:Date of birth",
-                        "address?:area:Residential address",
-                        "emergencyName?:text:Emergency contact name",
-                        [
-                          "vehicleType?",
-                          ["Car", "Scooter", "Undecided"],
-                          "Vehicle preference",
-                        ],
-                        [
-                          "licence?",
-                          ["None", "Learner", "Full"],
-                          "Licence status",
-                        ],
-                        [
-                          "timing?",
-                          ["Morning", "Evening", "Flexible"],
-                          "Preferred time",
-                        ],
-                        "female:checkbox:Require a woman instructor",
-                      ]
-                    : []),
-                  "pickup?",
-                  "emergency?",
-                  "reminders:checkbox:Reminder notifications",
-                  "emailAlerts:checkbox:Email alerts when configured (disabled in demos)",
-                ],
-                {
-                  name: user.name,
-                  phone: user.phone,
-                  reminders: true,
-                  ...user.profile,
-                },
-              )
-            }
-          >
-            Edit profile
-          </Btn>
-          <Btn
-            onClick={() =>
-              form(
-                "Change password",
-                "password",
-                ["password:password:New password · 10+ characters"],
-                { id: user.id },
-                logout,
-              )
-            }
-          >
-            Change password
-          </Btn>
-          <Button onClick={logout}>Log out</Button>
-        </div>
-      </div>,
+  function openEditProfile() {
+    form(
+      "My profile",
+      "profile",
+      [
+        "name",
+        "phone",
+        ...(user.role === "Student"
+          ? [
+              "dob?:date:Date of birth",
+              "address?:area:Residential address",
+              "emergencyName?:text:Emergency contact name",
+              [
+                "vehicleType?",
+                ["Car", "Scooter", "Undecided"],
+                "Vehicle preference",
+              ],
+              ["licence?", ["None", "Learner", "Full"], "Licence status"],
+              ["timing?", ["Morning", "Evening", "Flexible"], "Preferred time"],
+              "female:checkbox:Require a woman instructor",
+            ]
+          : []),
+        "pickup?",
+        "emergency?",
+        "reminders:checkbox:Reminder notifications",
+        "emailAlerts:checkbox:Email alerts when configured (disabled in demos)",
+      ],
+      {
+        name: user.name,
+        phone: user.phone,
+        reminders: true,
+        ...user.profile,
+      },
+    );
+  }
+
+  function openChangePassword() {
+    form(
+      "Change password",
+      "password",
+      ["password:password:New password · 10+ characters"],
+      { id: user.id },
+      logout,
     );
   }
 
@@ -149,9 +140,11 @@ function DashboardShell({ children }) {
       ...(data.people || []).map((x) => ({
         name: `${x.name} · ${x.role}`,
         to:
-          x.role === "Student" && nav.includes("Learners")
-            ? "Learners"
-            : "Schedule",
+          x.role === "Student" && nav.includes("Students")
+            ? "Students"
+            : nav.includes("Scheduling")
+              ? "Scheduling"
+              : nav[0],
         x,
       })),
       ...(data.leads || []).map((x) => ({
@@ -161,7 +154,7 @@ function DashboardShell({ children }) {
       })),
       ...(data.vehicles || []).map((x) => ({
         name: `${x.name} · ${x.registration}`,
-        to: "Schedule",
+        to: nav.includes("Fleet & Staff") ? "Fleet & Staff" : nav[0],
         x,
       })),
     ];
@@ -213,15 +206,17 @@ function DashboardShell({ children }) {
           activeSection={activeSection}
           live={live}
           unreadCount={unreadCount}
+          notices={notices}
+          demo={Boolean(data.demo)}
           onToggleSidebar={handleToggleSidebar}
           onSearch={openSearch}
-          onOpenProfile={openProfile}
+          onOpenEditProfile={openEditProfile}
+          onOpenChangePassword={openChangePassword}
+          onLogout={logout}
         />
         <main className="work">{children}</main>
       </div>
-      {user.role === "Student" && activeSection !== "AI Assistant" && (
-        <FloatingAIChat />
-      )}
+      {activeSection !== "AI Assistant" && <FloatingAIChat />}
     </div>
   );
 }

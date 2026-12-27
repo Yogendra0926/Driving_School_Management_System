@@ -15,7 +15,8 @@ export function AuthProvider({ children }) {
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["state"],
     queryFn: fetchAppState,
-    refetchInterval: live ? 60000 : 12000,
+    staleTime: 30 * 1000,
+    refetchInterval: live ? 120000 : 30000,
   });
 
   useEffect(() => {
@@ -29,10 +30,17 @@ export function AuthProvider({ children }) {
       if (!wsUrl) return;
       try {
         ws = new WebSocket(wsUrl);
-        ws.onmessage = () => {
+        ws.onmessage = (evt) => {
           setLive(true);
+          try {
+            const payload = JSON.parse(evt.data || "{}");
+            if (payload?.event === "ws.connected") {
+              return;
+            }
+          } catch {}
           queryClient.invalidateQueries({ queryKey: ["state"] });
           queryClient.invalidateQueries({ queryKey: ["metrics"] });
+          queryClient.invalidateQueries({ queryKey: ["student-profile"] });
         };
         ws.onerror = () => {
           try {

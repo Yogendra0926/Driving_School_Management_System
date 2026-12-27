@@ -7,7 +7,7 @@ import { Brand } from "@/components/ui/Brand";
 
 export function Sidebar({
   nav = [],
-  activeSection = "Overview",
+  activeSection = "Dashboard",
   role = "",
   slim = false,
   onNavigate,

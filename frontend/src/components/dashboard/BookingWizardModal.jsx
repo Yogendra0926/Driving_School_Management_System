@@ -82,6 +82,7 @@ export function BookingWizardModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmed, setConfirmed] = useState(null);
+  const [step, setStep] = useState(1);
 
   const enrollment = (d.enrollments || []).find(
     (e) => e.student === Number(studentId) && e.active,
@@ -259,227 +260,330 @@ export function BookingWizardModal({
 
   return (
     <form className="form" onSubmit={handleConfirm}>
-      {staff && !existingBooking && (
-        <label>
-          <span>Enrolled learner</span>
-          <select
-            value={studentId}
-            onChange={(e) => {
-              const sid = e.target.value;
-              setStudentId(sid);
-              setTeacherId("");
-              setVehicleId("");
-              setPickup(byId(d.people, Number(sid))?.profile?.pickup || "");
-            }}
-            required
-          >
-            {enrolledStudents.length === 0 && (
-              <option value="">No enrolled learners yet</option>
-            )}
-            {enrolledStudents.map((s) => {
-              const cr = (d.enrollments || []).find((e) => e.student === s.id);
-              const cn = byId(d.courses, cr?.course)?.name || "";
-              return (
-                <option key={s.id} value={s.id}>
-                  {s.name} (#{s.id}) · {cn}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-      )}
+      {/* 3-Step Indicator */}
+      <div className="grid grid-cols-3 gap-2 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-1.5 text-xs">
+        {[
+          [1, "1. Date & Time"],
+          [2, "2. Resources"],
+          [3, "3. Review"],
+        ].map(([num, label]) => {
+          const active = step === num;
+          const completed = step > num;
+          return (
+            <button
+              key={num}
+              type="button"
+              disabled={num === 2 && !selectedTime || num === 3 && !selectedTime}
+              onClick={() => setStep(num)}
+              className={`rounded-lg px-2 py-1.5 text-center font-semibold transition-colors ${
+                active
+                  ? "bg-[var(--blue)] text-white"
+                  : completed
+                    ? "bg-[var(--soft)] text-[var(--blue)]"
+                    : "text-[var(--muted)]"
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
 
-      {!staff && !activeCourse && (
-        <div role="alert">
-          You need an active course enrollment before booking lessons.
+      {step === 1 && (
+        <div className="space-y-4">
+          {staff && !existingBooking && (
+            <label>
+              <span>Enrolled learner</span>
+              <select
+                value={studentId}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  setStudentId(sid);
+                  setTeacherId("");
+                  setVehicleId("");
+                  setPickup(byId(d.people, Number(sid))?.profile?.pickup || "");
+                }}
+                required
+              >
+                {enrolledStudents.length === 0 && (
+                  <option value="">No enrolled learners yet</option>
+                )}
+                {enrolledStudents.map((s) => {
+                  const cr = (d.enrollments || []).find((e) => e.student === s.id);
+                  const cn = byId(d.courses, cr?.course)?.name || "";
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name} (#{s.id}) · {cn}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
+
+          {!staff && !activeCourse && (
+            <div role="alert">
+              You need an active course enrollment before booking lessons.
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {!existingBooking && (
+              <label>
+                <span>Lesson type</span>
+                <select
+                  value={kind}
+                  onChange={(e) => {
+                    setKind(e.target.value);
+                    setVehicleId("");
+                    setTeacherId("");
+                  }}
+                >
+                  <option value="Practical">Practical ({activeCourse?.minutes || 45} min)</option>
+                  <option value="Theory">Theory (60 min)</option>
+                  <option value="Simulator">Simulator (30 min)</option>
+                  {staff && <option value="RTO">RTO Driving Test (60 min)</option>}
+                </select>
+              </label>
+            )}
+
+            <label>
+              <span>Lesson date</span>
+              <input
+                type="date"
+                min={today()}
+                value={day}
+                onChange={(e) => {
+                  setDay(e.target.value);
+                  setSelectedTime("");
+                  setTeacherId("");
+                  setVehicleId("");
+                }}
+                required
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
+              <Clock size={14} /> Duration: <strong>{duration} min</strong>
+              {activeCourse ? ` · ${activeCourse.name}` : ""}
+            </span>
+            {kind !== "Trial" && kind !== "RTO" && (
+              <Badge>{remainingCredits} {kind} credit(s) left</Badge>
+            )}
+          </div>
+
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={female}
+              onChange={(e) => {
+                setFemale(e.target.checked);
+                setTeacherId("");
+              }}
+            />
+            <span>Prefer / require a woman instructor</span>
+          </label>
+
+          <div>
+            <small className="mb-1.5 font-semibold text-[var(--ink)]">
+              Available time slots (IST)
+            </small>
+            {slotsQuery.isLoading ? (
+              <p className="m-0 text-xs">Checking real-time availability…</p>
+            ) : !availableSlots.length ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                {slotsQuery.data?.reason || "No available slots for this date and preference."}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto p-1">
+                {availableSlots.map((slot) => {
+                  const active = selectedTime === slot.time;
+                  return (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      onClick={() => {
+                        setSelectedTime(slot.time);
+                        setTeacherId("");
+                        setVehicleId("");
+                      }}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        active
+                          ? "border-[var(--blue)] bg-[var(--blue)] text-white"
+                          : "border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] hover:bg-[var(--soft)]"
+                      }`}
+                    >
+                      {slot.time}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="row justify-end">
+            <Btn onClick={close}>Cancel</Btn>
+            <Button
+              type="button"
+              disabled={!selectedTime || !studentId}
+              onClick={() => setStep(2)}
+            >
+              Next: Select Resources
+            </Button>
+          </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {!existingBooking && (
-          <label>
-            <span>Lesson type</span>
-            <select
-              value={kind}
-              onChange={(e) => {
-                setKind(e.target.value);
-                setVehicleId("");
-                setTeacherId("");
-              }}
-            >
-              <option value="Practical">Practical ({activeCourse?.minutes || 45} min)</option>
-              <option value="Theory">Theory (60 min)</option>
-              <option value="Simulator">Simulator (30 min)</option>
-              {staff && <option value="RTO">RTO Driving Test (60 min)</option>}
-            </select>
-          </label>
-        )}
-
-        <label>
-          <span>Lesson date</span>
-          <input
-            type="date"
-            min={today()}
-            value={day}
-            onChange={(e) => {
-              setDay(e.target.value);
-              setSelectedTime("");
-              setTeacherId("");
-              setVehicleId("");
-            }}
-            required
-          />
-        </label>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="inline-flex items-center gap-1.5 text-[var(--muted)]">
-          <Clock size={14} /> Duration: <strong>{duration} min</strong>
-          {activeCourse ? ` · ${activeCourse.name}` : ""}
-        </span>
-        {kind !== "Trial" && kind !== "RTO" && (
-          <Badge>{remainingCredits} {kind} credit(s) left</Badge>
-        )}
-      </div>
-
-      <label className="row">
-        <input
-          type="checkbox"
-          checked={female}
-          onChange={(e) => {
-            setFemale(e.target.checked);
-            setTeacherId("");
-          }}
-        />
-        <span>Prefer / require a woman instructor</span>
-      </label>
-
-      <div>
-        <small className="mb-1.5 font-semibold text-[var(--ink)]">
-          Available time slots (IST)
-        </small>
-        {slotsQuery.isLoading ? (
-          <p className="m-0 text-xs">Checking real-time availability…</p>
-        ) : !availableSlots.length ? (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-            {slotsQuery.data?.reason || "No available slots for this date and preference."}
+      {step === 2 && (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--muted)]">
+            Showing available resources for <strong>{day}</strong> at{" "}
+            <strong>{selectedTime} IST</strong> ({duration} min · {kind})
           </div>
-        ) : (
-          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1">
-            {availableSlots.map((slot) => {
-              const active = selectedTime === slot.time;
-              return (
-                <button
-                  key={slot.time}
-                  type="button"
-                  onClick={() => {
-                    setSelectedTime(slot.time);
-                    setTeacherId("");
-                    setVehicleId("");
-                  }}
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    active
-                      ? "border-[var(--blue)] bg-[var(--blue)] text-white"
-                      : "border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] hover:bg-[var(--soft)]"
-                  }`}
-                >
-                  {slot.time}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
 
-      {selectedTime && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label>
-            <span>Available instructor</span>
-            <select
-              value={teacherId}
-              onChange={(e) => setTeacherId(e.target.value)}
-            >
-              <option value="">Auto-assign best available</option>
-              {freeInstructors.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.shift})
-                </option>
-              ))}
-            </select>
-          </label>
-          {kind !== "Theory" && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label>
-              <span>Available vehicle</span>
+              <span>Available instructor</span>
               <select
-                value={vehicleId}
-                onChange={(e) => setVehicleId(e.target.value)}
+                value={teacherId}
+                onChange={(e) => setTeacherId(e.target.value)}
               >
-                <option value="">Auto-assign best compatible</option>
-                {freeVehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} ({v.registration})
+                <option value="">
+                  Auto-assign best available ({freeInstructors.length} free)
+                </option>
+                {freeInstructors.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.shift})
                   </option>
                 ))}
               </select>
             </label>
-          )}
-        </div>
-      )}
-
-      {kind === "Practical" && (
-        <label>
-          <span className="inline-flex items-center gap-1">
-            <MapPin size={13} /> Home pickup address (optional)
-          </span>
-          <input
-            type="text"
-            maxLength={250}
-            placeholder="Pickup location for your lesson"
-            value={pickup}
-            onChange={(e) => setPickup(e.target.value)}
-          />
-        </label>
-      )}
-
-      <div className="rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3 text-xs text-[var(--muted)] space-y-1">
-        <div className="flex items-start gap-2">
-          <Info size={14} className="shrink-0 mt-0.5 text-[var(--blue)]" />
-          <span>
-            <strong>Cancellation policy:</strong> Cancelling less than{" "}
-            <strong>{(d.settings?.late || 180) / 60} hours</strong> before the
-            scheduled time still counts against your lesson balance. Earlier
-            cancellations and school-initiated cancellations restore your credit.
-          </span>
-        </div>
-        {selectedTime && (
-          <div className="flex items-center gap-2 pt-1 font-semibold text-[var(--ink)]">
-            <CalendarDays size={14} className="text-[var(--blue)]" />
-            <span>
-              Summary: {day} at {selectedTime} IST · {duration} min · {kind}
-            </span>
+            {kind !== "Theory" && (
+              <label>
+                <span>Available vehicle</span>
+                <select
+                  value={vehicleId}
+                  onChange={(e) => setVehicleId(e.target.value)}
+                >
+                  <option value="">
+                    Auto-assign best compatible ({freeVehicles.length} free)
+                  </option>
+                  {freeVehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} ({v.registration})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-        )}
-      </div>
 
-      {error && (
-        <div role="alert" className="flex items-start gap-2 text-xs">
-          <ShieldAlert size={15} className="shrink-0 mt-0.5" />
-          <span>{error}</span>
+          {kind === "Practical" && (
+            <label>
+              <span className="inline-flex items-center gap-1">
+                <MapPin size={13} /> Home pickup address (optional)
+              </span>
+              <input
+                type="text"
+                maxLength={250}
+                placeholder="Pickup location for your lesson"
+                value={pickup}
+                onChange={(e) => setPickup(e.target.value)}
+              />
+            </label>
+          )}
+
+          <div className="row justify-between">
+            <Btn onClick={() => setStep(1)}>Back</Btn>
+            <Button type="button" onClick={() => setStep(3)}>
+              Next: Review & Confirm
+            </Button>
+          </div>
         </div>
       )}
 
-      <div className="row justify-end">
-        <Btn onClick={close} disabled={busy}>
-          Cancel
-        </Btn>
-        <Button type="submit" disabled={busy || !selectedTime || !studentId}>
-          {busy
-            ? "Booking…"
-            : existingBooking
-              ? "Confirm Reschedule"
-              : "Confirm Booking"}
-        </Button>
-      </div>
+      {step === 3 && (
+        <div className="space-y-4">
+          <div className="summary space-y-1.5 text-xs">
+            <div className="between">
+              <span>Learner</span>
+              <strong>{byId(d.people, Number(studentId))?.name || `#${studentId}`}</strong>
+            </div>
+            <div className="between">
+              <span>Lesson Type</span>
+              <strong>{kind} ({duration} min)</strong>
+            </div>
+            <div className="between">
+              <span>Date & Time (IST)</span>
+              <strong>{day} · {selectedTime}</strong>
+            </div>
+            <div className="between">
+              <span>Instructor</span>
+              <strong>
+                {teacherId
+                  ? freeInstructors.find((t) => String(t.id) === String(teacherId))?.name || "Selected"
+                  : "Auto-assign best available"}
+              </strong>
+            </div>
+            {kind !== "Theory" && (
+              <div className="between">
+                <span>Vehicle</span>
+                <strong>
+                  {vehicleId
+                    ? freeVehicles.find((v) => String(v.id) === String(vehicleId))?.name || "Selected"
+                    : "Auto-assign best compatible"}
+                </strong>
+              </div>
+            )}
+            {pickup && (
+              <div className="between">
+                <span>Pickup</span>
+                <strong>{pickup}</strong>
+              </div>
+            )}
+            {kind !== "Trial" && kind !== "RTO" && (
+              <div className="between">
+                <span>Remaining Credits</span>
+                <strong>{remainingCredits} {kind}</strong>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[var(--line)] bg-[var(--bg)] p-3 text-xs text-[var(--muted)]">
+            <div className="flex items-start gap-2">
+              <Info size={14} className="shrink-0 mt-0.5 text-[var(--blue)]" />
+              <span>
+                <strong>Cancellation policy:</strong> Cancelling less than{" "}
+                <strong>{(d.settings?.late || 180) / 60} hours</strong> before the
+                scheduled time still counts against your lesson balance. Earlier
+                cancellations restore your credit.
+              </span>
+            </div>
+          </div>
+
+          {error && (
+            <div role="alert" className="flex items-start gap-2 text-xs">
+              <ShieldAlert size={15} className="shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="row justify-between">
+            <Btn onClick={() => setStep(2)} disabled={busy}>
+              Back
+            </Btn>
+            <Button type="submit" disabled={busy || !selectedTime || !studentId}>
+              {busy
+                ? "Confirming…"
+                : existingBooking
+                  ? "Confirm Reschedule"
+                  : "Confirm Booking"}
+            </Button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

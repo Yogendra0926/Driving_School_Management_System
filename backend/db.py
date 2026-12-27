@@ -22,7 +22,13 @@ if (
 ):
     raise RuntimeError("Check DATABASE_URL, JWT_SECRET_KEY and DEMO_PASSWORD")
 engine = sa.create_engine(
-    url, pool_pre_ping=True, isolation_level="READ COMMITTED", hide_parameters=True
+    url,
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    pool_recycle=1800,
+    isolation_level="READ COMMITTED",
+    hide_parameters=True,
 )
 meta = sa.MetaData()
 S = sa.String(180)
@@ -251,6 +257,17 @@ purchases = table(
     gateway_ref=sa.Column(S, unique=True),
     created=stamp(),
 )
+
+# Composite indexes for scheduling, availability, finance, and role lookups
+sa.Index("ix_bookings_student_status_start", slots.c.student, slots.c.status, slots.c.start)
+sa.Index("ix_bookings_teacher_status_start", slots.c.teacher, slots.c.status, slots.c.start)
+sa.Index("ix_bookings_vehicle_status_start", slots.c.vehicle, slots.c.status, slots.c.start)
+sa.Index("ix_bookings_start_end", slots.c.start, slots.c.end)
+sa.Index("ix_money_student_kind", money.c.student, money.c.kind)
+sa.Index("ix_money_teacher_kind", money.c.teacher, money.c.kind)
+sa.Index("ix_licences_status_expiry", lic.c.status, lic.c.expiry)
+sa.Index("ix_vehicles_status", fleet.c.status)
+sa.Index("ix_users_role_active", users.c.role, users.c.active)
 
 
 def rows(c, t, *where):

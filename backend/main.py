@@ -339,34 +339,47 @@ def state(r: Request):
                 history=[
                     dict(x)
                     for x in c.execute(
-                        sa.select(audit).order_by(audit.c.id.desc()).limit(500)
+                        sa.select(audit).order_by(audit.c.id.desc()).limit(100)
                     ).mappings()
                 ],
             )
         if owner:
             result.update(questions=rows(c, questions))
+        # Single-pass O(M) balance aggregation instead of O(N*M)
+        tx_by_student = {}
+        for x in result["transactions"]:
+            sid = x.get("student")
+            if sid:
+                tx_by_student.setdefault(sid, []).append(x)
         result["balances"] = {
-            i: str(due([x for x in result["transactions"] if x["student"] == i])) for i in ids
+            sid: str(due(tx_by_student.get(sid, []))) for sid in ids
         }
+
+        # Single-pass O(B) instructor earnings aggregation
         result["earnings"] = {}
         if owner or teacher:
             today = now().date()
+            week_start = today - timedelta(days=today.weekday())
+            month_start = today.replace(day=1)
+            bookings_by_teacher = {}
+            for b in bookings:
+                tid = b.get("teacher")
+                if tid and b["start"].date() <= today:
+                    bookings_by_teacher.setdefault(tid, []).append(b)
             for person in people:
                 if person["role"] != "Instructor" or "rate" not in person["profile"]:
                     continue
+                t_bookings = bookings_by_teacher.get(person["id"], [])
+                rate = person["profile"]["rate"]
                 summary = {}
                 for key, start in [
                     ("Daily", today),
-                    ("Weekly", today - timedelta(days=today.weekday())),
-                    ("Monthly", today.replace(day=1)),
+                    ("Weekly", week_start),
+                    ("Monthly", month_start),
                 ]:
                     mins, wage = payroll(
-                        [
-                            b
-                            for b in bookings
-                            if b["teacher"] == person["id"] and start <= b["start"].date() <= today
-                        ],
-                        person["profile"]["rate"],
+                        [b for b in t_bookings if b["start"].date() >= start],
+                        rate,
                     )
                     summary[key] = f"{mins} min · {rupees(wage)}"
                 result["earnings"][person["id"]] = summary
@@ -634,6 +647,74 @@ def pulse(token):
         )
 
 
+@app.get("/api/history")
+def get_history(r: Request, limit_rows: int = 100, offset: int = 0):
+    with engine.connect() as c:
+        u = current(c, r)
+        check(u["role"] in ("Owner", "Office"))
+        limit_clamped = max(1, min(limit_rows, 500))
+        items = [
+            dict(x)
+            for x in c.execute(
+                sa.select(audit)
+                .order_by(audit.c.id.desc())
+                .limit(limit_clamped)
+                .offset(max(0, offset))
+            ).mappings()
+        ]
+        return {"items": items}
+
+
+@app.get("/api/students/{student_id}/profile")
+def student_profile_detail(r: Request, student_id: int):
+    with engine.connect() as c:
+        u = current(c, r)
+        ids = permissions(c, u)
+        check(student_id in ids or u["role"] in ("Owner", "Office"))
+        person = get(c, users, student_id)
+        check(person["role"] == "Student", "Student not found", 404)
+        enrollment = one(c, enrol, enrol.c.student == student_id, enrol.c.active)
+        active_course = get(c, courses, enrollment["course"]) if enrollment else None
+        student_bookings = sorted(
+            rows(c, slots, slots.c.student == student_id),
+            key=lambda b: b["start"],
+            reverse=True,
+        )
+        student_ledger = rows(c, ledger, ledger.c.student == student_id)
+        student_tx = (
+            rows(c, money, money.c.student == student_id)
+            if u["role"] != "Instructor"
+            else []
+        )
+        student_lic = one(c, lic, lic.c.student == student_id) if u["role"] != "Instructor" else None
+        student_docs = (
+            [
+                dict(x)
+                for x in c.execute(
+                    sa.select(*[col for col in docs.c if col.name != "content"]).where(
+                        docs.c.owner == student_id
+                    )
+                ).mappings()
+            ]
+            if u["role"] != "Instructor"
+            else []
+        )
+        return jsonable_encoder(
+            {
+                "student": public(person),
+                "enrollment": enrollment,
+                "course": active_course,
+                "bookings": student_bookings,
+                "ledger": student_ledger,
+                "transactions": student_tx,
+                "balance": str(due(student_tx)),
+                "licence": student_lic,
+                "documents": student_docs,
+            },
+            custom_encoder={Decimal: str},
+        )
+
+
 @app.websocket("/api/ws")
 async def websocket(ws: WebSocket):
     token = ws.cookies.get("access", "")
@@ -641,10 +722,10 @@ async def websocket(ws: WebSocket):
         check(ws.headers.get("origin") in origins)
         last = await run_in_threadpool(pulse, token)
         await ws.accept()
-        await ws.send_json(last)
+        await ws.send_json({**last, "event": "ws.connected"})
         while True:
             try:
-                await asyncio.wait_for(ws.receive_text(), timeout=1.5)
+                await asyncio.wait_for(ws.receive_text(), timeout=2.5)
             except asyncio.TimeoutError:
                 pass
             data = await run_in_threadpool(pulse, token)

@@ -1,0 +1,41 @@
+name: Drivora
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0.43
+        env:
+          MYSQL_ROOT_PASSWORD: ephemeral-ci
+          MYSQL_DATABASE: drivora_demo
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          python configure.py
+          sed -i 's|^DATABASE_URL=.*|DATABASE_URL=mysql+pymysql://root:ephemeral-ci@127.0.0.1:3306/drivora_demo|' .env
+          mysql -h127.0.0.1 -uroot -pephemeral-ci -e "CREATE DATABASE drivora_test"
+          pip install -r backend/requirements.lock
+          cd backend
+          ruff check .
+          python -m pytest
+          alembic upgrade head
+          python seed.py
+          uvicorn main:app > /tmp/drivora.log 2>&1 &
+          cd ../frontend
+          npm ci
+          npm run lint
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run dev &
+          sleep 6
+          npm test -- --workers=1
+

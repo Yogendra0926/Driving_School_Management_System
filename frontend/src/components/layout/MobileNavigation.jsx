@@ -12,7 +12,7 @@ export function MobileNavigation({
   onClose,
   links = [],
   nav = [],
-  activeSection = "Overview",
+  activeSection = "Dashboard",
   pathname = "/",
   role = "",
   onLogout,
