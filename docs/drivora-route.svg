@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 272" role="img" aria-labelledby="title desc">
+  <title id="title">Drivora · Driving School Management System</title>
+  <desc id="desc">A learner's route from enquiry through lessons to the driving test.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".25"><stop stop-color="#071634"/><stop offset="1" stop-color="#143ea5"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#accfff" stroke-opacity=".1"/></pattern>
+    <path id="road" d="M550 296V225Q550 188 590 188H679Q720 188 720 146V128Q720 86 762 86H936Q979 86 979 44V-20"/>
+    <g id="pin"><circle r="16" fill="#081d4a" stroke="#81eeff" stroke-width="4"/><circle r="6" fill="#81eeff"/></g>
+  </defs>
+  <rect width="1100" height="272" rx="22" fill="url(#sky)"/>
+  <rect x="480" width="620" height="272" rx="22" fill="url(#grid)"/>
+  <g fill="none"><use href="#road" stroke="#426cf0" stroke-width="48"/><use href="#road" stroke="#153478" stroke-width="40"/><use href="#road" stroke="#d0e4ff" stroke-width="3" stroke-dasharray="12 10"/></g>
+  <use href="#pin" x="550" y="224"/><use href="#pin" x="720" y="140"/><use href="#pin" x="936" y="86"/>
+  <g font-family="Segoe UI,Arial,sans-serif" fill="#fff">
+    <g font-size="19" font-weight="600"><text x="590" y="249">Enquiry</text><text x="760" y="151">Lessons</text><text x="819" y="45">RTO test</text></g>
+    <g transform="translate(50 62) scale(1.44)">
+      <rect width="48" height="48" rx="13" fill="#2158ee"/>
+      <path d="M11 11h17a12 12 0 010 26H7l5-8h15a5 5 0 000-10H7z"/>
+      <path fill="#89e6ff" d="M5 22h17l-3 5H2z"/>
+    </g>
+    <text x="137" y="123" font-size="75" font-weight="700" letter-spacing="-3">Drivora</text>
+    <text x="50" y="183" font-size="25" fill="#d4e4ff">Driving School Management System</text>
+    <path d="M51 211h65" stroke="#81eeff" stroke-width="5" stroke-linecap="round"/>
+  </g>
+</svg>

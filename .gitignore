@@ -15,4 +15,5 @@ test-results/
 .ruff_cache/
 playwright-report/
 *.sql
+!docs/dsms_schema.sql
 *.tsbuildinfo

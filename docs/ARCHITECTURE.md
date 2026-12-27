@@ -1,9 +1,10 @@
 # Runtime and workflow design
 
 ```mermaid
-flowchart LR
-  A[React single-page app] --> B[Vite or nginx]
-  B -->|HTTP and WebSocket| C[FastAPI single worker]
+flowchart TD
+  A[React dashboard] --> B[Next.js API rewrite]
+  B -->|HTTP| C[FastAPI single worker]
+  A -->|WebSocket| C
   C --> D[Commands and role checks]
   D --> E[Availability and CP-SAT]
   D --> F[Decimal ledger and ReportLab]
@@ -18,13 +19,15 @@ flowchart LR
   K --> C
 ```
 
-The API is a modular monolith. db.py defines SQLAlchemy tables and operations. auth.py manages sessions. commands.py applies policies within the database transaction opened by main.py. schedule.py owns allocation and lifecycle changes. finance.py aggregates amounts and exports. The browser uses a role-filtered snapshot and refreshes React Query after a successful write or committed WebSocket invalidation. Owner and office observe audit changes. Other accounts receive scoped topic names. A 1.5-second polling loop coalesces committed changes. This is a refresh stream, not guaranteed delivery of every intermediate event.
+The API is a modular monolith. db.py defines SQLAlchemy tables and operations. auth.py manages sessions. commands.py applies policies within the database transaction opened by main.py. schedule.py owns allocation and lifecycle changes. finance.py aggregates amounts and exports. The browser uses a role-filtered snapshot and refreshes React Query after a successful write or committed WebSocket invalidation. Owner and office observe audit changes. Other accounts receive scoped topic names. The WebSocket handler checks in-process version counters on a two-second receive timeout and checks the database at least every 30 seconds while connected. The client groups invalidations and polls state every minute if the socket is offline. This is a refresh stream, not guaranteed delivery of every intermediate event.
 
 ## Booking transaction
 
+This diagram describes the action dispatcher. The dedicated lesson endpoints also take the school lock and check availability, but do not use the dispatcher's saved responses.
+
 ```mermaid
 flowchart TD
- A[Validate request and session] --> B[Lock settings row 1]
+ A[Validate request key] --> B[Lock settings row 1 and check session]
  B --> C{Idempotency key known?}
  C -->|Yes| D[Return prior result]
  C -->|No| E[Read balances, shifts, outages and intervals]
@@ -35,7 +38,7 @@ flowchart TD
  I --> J[Clients refetch authorized views]
 ```
 
-MySQL READ COMMITTED plus a single stable SELECT FOR UPDATE lock serializes all booking, enrollment, payment, outage and entitlement mutations. The lock is coarse but avoids ordering cycles across old and new resources. Retries cover MySQL 1205 and 1213. Every writer must use the same protocol. Direct SQL imports bypass these safeguards. Horizontal scaling would require sorted resource-day locks, transactional outbox processing and a shared notification bus such as Redis Pub/Sub with catch-up reads.
+With MySQL READ COMMITTED, a SELECT FOR UPDATE lock on settings row 1 serializes writers using this protocol. The lock is coarse but avoids ordering cycles across old and new resources. Retries cover MySQL 1205 and 1213. Every writer must use the same protocol. Direct SQL imports bypass these safeguards. Horizontal scaling would require sorted resource-day locks, transactional outbox processing and a shared notification bus such as Redis Pub/Sub with catch-up reads.
 
 Times are local IST. The application converts the current instant to Asia/Kolkata before storing local DATETIME values. Calendar input is wall time without an offset. No cross-time-zone scheduling is supported. Intervals use start < other.end and end > other.start. Travel uses a configurable buffer and, if coordinates are supplied, an approximate 20 km/h straight-line estimate. These are planning estimates. The map requires network access.
 
@@ -44,7 +47,7 @@ CP-SAT chooses at most one assignment per waiting request and applies NoOverlap 
 ## Learner journey
 
 ```mermaid
-flowchart LR
+flowchart TD
  A[Enquiry] --> B[Optional trial]
  A --> C[Admission]
  B --> C
